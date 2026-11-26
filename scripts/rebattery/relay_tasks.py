@@ -33,13 +33,14 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import psycopg2
 import psycopg2.extras
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import relay_model  # noqa: E402  (the model call: Claude, no tools)
 
 DEFAULT_DSN = "host=/var/run/postgresql dbname=denchclaw"
 LLM_BATCH = 8
@@ -379,20 +380,8 @@ def build_prompt(records: list[dict], today: dt.date) -> str:
     return INSTRUCTIONS.format(today=today.strftime("%A %d %B %Y")) + json.dumps(records, ensure_ascii=False, default=str)
 
 
-def run_hermes(prompt: str) -> str:
-    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as handle:
-        handle.write(prompt)
-        path = handle.name
-    try:
-        result = subprocess.run(
-            ["hermes", "-p", "default", "chat", "-Q", "--oneshot", "--ignore-rules", "-t", "none", "--reasoning", "medium",
-             "--source", "relay-tasks", "--query-file", path],
-            text=True, capture_output=True, timeout=600, check=False)
-    finally:
-        Path(path).unlink(missing_ok=True)
-    if result.returncode:
-        raise RuntimeError(f"model call failed: {(result.stderr or result.stdout).strip()[-300:]}")
-    return result.stdout
+def run_model(prompt: str) -> str:
+    return relay_model.ask(prompt)
 
 
 def _json_array(text: str):
@@ -457,7 +446,7 @@ def parse_classifications(text: str) -> dict[str, dict]:
 
 def classify(batches: list[list[dict]], today: dt.date, model=None) -> tuple[dict[str, dict], int, list[str]]:
     """One model call per batch. Returns ({key: classification}, calls, errors); failed batches are absent."""
-    model = model or run_hermes
+    model = model or run_model
     found, calls, errors = {}, 0, []
     for batch in batches:
         calls += 1

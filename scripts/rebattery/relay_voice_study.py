@@ -254,7 +254,7 @@ or odd; 0 not useful (one-liner with no content, mostly a forward, automated, or
 def tag_batch(items: list[dict]) -> list[dict]:
     payload = [{"id": r["id"], "other_person_wrote": (r["inbound"] or {}).get("text", "")[:500], "subject": r["subject"][:120],
                 "kind": r["kind"], "alex_wrote": r["text"][:900]} for r in items]
-    raw = rs.run_hermes(TAG_INSTRUCTIONS + "\n\n## Items\n" + json.dumps(payload, ensure_ascii=False))
+    raw = rs.run_model(TAG_INSTRUCTIONS + "\n\n## Items\n" + json.dumps(payload, ensure_ascii=False))
     start, end = raw.find("["), raw.rfind("]")
     found = {}
     for obj in json.loads(raw[start:end + 1]) if start != -1 else []:
@@ -386,7 +386,7 @@ def synthesize(args) -> None:
         prompt = (CARD_INSTRUCTIONS + f"\n\n## Situation: {sit} ({SITUATIONS[sit]})\n## Numbers for this situation\n"
                   + json.dumps(stats["by_situation"].get(sit, {})) + "\n## His playbooks (for context)\n" + playbooks[:4000]
                   + "\n## Real emails\n" + json.dumps([example_view(r) for r in shown], ensure_ascii=False))
-        raw = rs.run_hermes(prompt)
+        raw = rs.run_model(prompt)
         parsed = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])
         ids = {r["id"] for r in pool}
         return sit, {"card": str(parsed.get("card") or "").replace("—", ","), "best": [i for i in parsed.get("best") or [] if i in ids][:12]}
@@ -414,7 +414,7 @@ def synthesize(args) -> None:
               + "".join(f"\n\n## {name}\n{text}" for name, text in sources.items() if text)
               + "\n\n## Situation cards\n" + "\n\n".join(f"### {s}\n{c['card']}" for s, c in cards.items())
               + "\n\n## Real emails\n" + json.dumps([example_view(r, 700) for r in spread], ensure_ascii=False))
-    guide = rs.run_hermes(prompt).strip().replace("—", ",")
+    guide = rs.run_model(prompt).strip().replace("—", ",")
     guide = guide[guide.find("##"):] if "##" in guide else guide
     write_private(out / "guide.md", guide)
     bank = []
@@ -494,7 +494,7 @@ def eval_(args) -> None:
     notes = {}
     for i in range(0, len(holdout), 10):
         chunk = holdout[i:i + 10]
-        raw = rs.run_hermes(NOTE_INSTRUCTIONS + "\n\n" + json.dumps([{"id": r["id"], "they_wrote": r["inbound"]["text"][:800], "alex_replied": r["text"][:1200]} for r in chunk], ensure_ascii=False))
+        raw = rs.run_model(NOTE_INSTRUCTIONS + "\n\n" + json.dumps([{"id": r["id"], "they_wrote": r["inbound"]["text"][:800], "alex_replied": r["text"][:1200]} for r in chunk], ensure_ascii=False))
         for obj in json.loads(raw[raw.find("["):raw.rfind("]") + 1]):
             notes[obj["id"]] = obj["note"]
 
@@ -511,7 +511,7 @@ def eval_(args) -> None:
         else:
             ex = pick_examples(bank, r["situation"], r.get("contact_type"), r["inbound"]["text"])
             system, user = draft_system(rules, guide), voice_examples_block((cards.get(r["situation"]) or {}).get("card"), ex) + prompt_for(r)
-        raw = rs.run_hermes(system + "\n\n" + user)
+        raw = rs.run_model(system + "\n\n" + user)
         try:
             return str(json.loads(raw[raw.find("{"):raw.rfind("}") + 1]).get("body") or "").strip()
         except Exception:
@@ -535,7 +535,7 @@ def eval_(args) -> None:
             a, b = (drafts[(r["id"], "after")], drafts[(r["id"], "before")]) if flip else (drafts[(r["id"], "before")], drafts[(r["id"], "after")])
             items.append({"id": r["id"], "alex_actual": r["text"][:1200], "A": a[:1200], "B": b[:1200]})
         if items:
-            raw = rs.run_hermes(JUDGE_INSTRUCTIONS + "\n\n" + json.dumps(items, ensure_ascii=False))
+            raw = rs.run_model(JUDGE_INSTRUCTIONS + "\n\n" + json.dumps(items, ensure_ascii=False))
             for obj in json.loads(raw[raw.find("["):raw.rfind("]") + 1]):
                 pick = obj.get("closer")
                 verdicts[obj["id"]] = "tie" if pick == "tie" else ("after" if (pick == "A") == flips.get(obj["id"], False) else "before")

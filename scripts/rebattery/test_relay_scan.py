@@ -492,7 +492,7 @@ def test_db_write_path(scratch, monkeypatch, tmp_path, capsys):
     triage.mkdir()
     (triage / "state.json").write_text(json.dumps({"threads": {"a": {"automated_state": "1 Action", "automated_stream": "Deal"}}}))
     (triage / "briefs.json").write_text(json.dumps({"a": {"contact_type": "supplier", "who": "Tom"}}))
-    monkeypatch.setattr(rs, "run_hermes", lambda prompt: json.dumps([
+    monkeypatch.setattr(rs, "run_model", lambda prompt: json.dumps([
         {"key": "a", "headline": "Wants a price for 20 packs", "context": "Tom asks for a price.", "earlier": [], "contact_type": "supplier", "priority": "medium", "situation": "supplier_price"},
         {"key": "f", "headline": "Waiting on Kokam answer", "context": "Alex offered EUR 35.", "earlier": [], "contact_type": "buyer", "priority": "high"},
     ]))

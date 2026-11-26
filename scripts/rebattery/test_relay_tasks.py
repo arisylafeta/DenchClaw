@@ -343,7 +343,7 @@ def test_db_apply_twice_is_idempotent_and_keeps_snooze(scratch, monkeypatch, cap
         calls.append(prompt)
         return json.dumps([cls("REB-1", urgent_reason="Before Friday", due_at="2026-10-30")])
 
-    monkeypatch.setattr(rt, "run_hermes", model)
+    monkeypatch.setattr(rt, "run_model", model)
     argv = ["--apply", "--dsn", DSN, "--schema", SCHEMA]
     assert rt.main(argv) == 0
     out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
@@ -379,7 +379,7 @@ def test_db_dry_run_writes_nothing(scratch, monkeypatch, capsys):
     psql(TEST_DB, f"""set search_path = {SCHEMA}, public;
       insert into work_tasks (id, reb_key, title, status, task_details, assignee_email) values
         ('wt1', 'REB-1', 'Highlight the wanted tag numbers', 'Planned', $${DETAILS_SHAUN}$$, 'alex@rebattery.io');""")
-    monkeypatch.setattr(rt, "run_hermes", lambda p: json.dumps([cls("REB-1")]))
+    monkeypatch.setattr(rt, "run_model", lambda p: json.dumps([cls("REB-1")]))
     assert rt.main(["--dsn", DSN, "--schema", SCHEMA]) == 0
     out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert out["mode"] == "dry-run" and out["classified"] == 1 and out["examples"][0]["action"] == "draft"

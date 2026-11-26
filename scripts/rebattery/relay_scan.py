@@ -41,7 +41,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 from email.utils import parseaddr
 from pathlib import Path
 from typing import Any
@@ -50,6 +49,7 @@ import psycopg2
 import psycopg2.extras
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import relay_model  # noqa: E402  (the model call: Claude, no tools)
 import relay_people  # noqa: E402  (one person behind several addresses)
 
 DEFAULT_DSN = "host=/var/run/postgresql dbname=denchclaw"
@@ -870,20 +870,8 @@ def summary_record(key: str, subject: str, tab: str, msgs: list[dict], brief: di
     return rec
 
 
-def run_hermes(prompt: str) -> str:
-    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as handle:
-        handle.write(prompt)
-        path = handle.name
-    try:
-        result = subprocess.run(
-            ["hermes", "-p", "default", "chat", "-Q", "--oneshot", "--ignore-rules", "-t", "none", "--reasoning", "medium",
-             "--source", "relay-scan", "--query-file", path],
-            text=True, capture_output=True, timeout=600, check=False)
-    finally:
-        Path(path).unlink(missing_ok=True)
-    if result.returncode:
-        raise RuntimeError(f"model call failed: {(result.stderr or result.stdout).strip()[-300:]}")
-    return result.stdout
+def run_model(prompt: str) -> str:
+    return relay_model.ask(prompt)
 
 
 def reply_check_prompt(records: list[dict]) -> str:
@@ -975,7 +963,7 @@ def fallback_summary(subject: str, msgs: list[dict]) -> dict:
             "earlier": earlier, "contact_type": None, "priority": None, "situation": None}
 
 
-def summarise(batches: list[list[dict]], model=run_hermes) -> tuple[dict[str, dict], int, list[str]]:
+def summarise(batches: list[list[dict]], model=run_model) -> tuple[dict[str, dict], int, list[str]]:
     """One model call per batch. Returns ({key: summary}, calls, errors); failed batches are simply absent."""
     found, calls, errors = {}, 0, []
     for batch in batches:
@@ -1385,14 +1373,14 @@ def main(argv: list[str] | None = None) -> int:
         rows, jobs, seen = build_rows(threads, existing, ctx_global, now, args)
         reply_checks = 0
         if not args.no_llm:
-            reply_checks, check_errors = check_unsure(rows, run_hermes, now, save=args.apply)
+            reply_checks, check_errors = check_unsure(rows, run_model, now, save=args.apply)
             errors.extend(check_errors)
 
         llm_calls = 0
         if not args.no_llm and jobs:
             todo = jobs[: max(0, args.llm_limit)]
             batches = [[j["record"] for j in todo[i:i + LLM_BATCH]] for i in range(0, len(todo), LLM_BATCH)]
-            found, llm_calls, llm_errors = summarise(batches, model=run_hermes)
+            found, llm_calls, llm_errors = summarise(batches, model=run_model)
             errors.extend(llm_errors)
             for job in todo:
                 key = job["row"]["gmail_thread_id"]
