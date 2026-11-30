@@ -98,6 +98,12 @@ TOOLS: list[dict[str, Any]] = [
      "inputSchema": _schema({"message_id": _S}, ["message_id"]), "annotations": {"readOnlyHint": True}},
     {"name": "penny_price", "description": "Penny's price card for a battery (quick, expected and patient £/kWh, confidence). Read only.",
      "inputSchema": _schema({"battery": _S}, ["battery"]), "annotations": {"readOnlyHint": True}},
+    {"name": "relay_call_slots", "description": "Two times to offer for a call, picked by Alex's rules (UK afternoons 12:00-18:00, mornings only for Asia, "
+     "30 minutes clear of other events, Tue-Thu first, a very busy Tuesday after Wed/Thu, Mon/Fri otherwise, within their working hours). "
+     "Pass his calendar's timed events from now to two weeks ahead as busy. Read only.",
+     "inputSchema": _schema({"busy": {"type": "array", "items": _schema({"start": {**_S, "description": "ISO date-time"}, "end": {**_S, "description": "ISO date-time"}}, ["start", "end"])},
+                             "their_timezone": {**_S, "description": "Their IANA time zone, e.g. America/Toronto, when known."},
+                             "minutes": {"type": "integer", "description": "Call length, default 30."}}, ["busy"]), "annotations": {"readOnlyHint": True}},
 ]
 TOOL_NAMES = {t["name"] for t in TOOLS}
 

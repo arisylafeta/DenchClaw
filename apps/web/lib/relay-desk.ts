@@ -25,6 +25,7 @@ import { findThreads, knownCosts, lastWritten, linkedThread, relatedThreads } fr
 import { costClashes, sameMailbox } from "./relay-linked-core";
 import { addressesOf } from "./relay-people";
 import { sendAtProblem } from "./relay-send-time";
+import { callSlots } from "./relay-slots-core";
 import { hasPriceMarker, type ToKind } from "./relay-talk-core";
 import { addTurn, draftRows, guardOf, isSent, type TalkRow } from "./relay-talk";
 import {
@@ -296,6 +297,11 @@ export async function deskTool(input: { itemId: string; runId: string | null; dr
       const battery = (args as DeskArgs["penny_price"]).battery;
       const cards = (await pennyCards()).filter((c) => matchesQuery(`${c.battery_key} ${c.battery} ${c.segment}`, battery)).slice(0, 5);
       return cards.length ? JSON.stringify(cards) : `Penny has no price card matching "${battery}".`;
+    }
+    case "relay_call_slots": {
+      const a = args as DeskArgs["relay_call_slots"];
+      const slots = callSlots({ busy: a.busy, now: ctx.asOf ? new Date(ctx.asOf) : new Date(), theirZone: a.their_timezone, minutes: a.minutes });
+      return slots.length ? JSON.stringify(slots) : "No free slot in the next ten weekdays under Alex's rules: leave [BLANK: call time] and tell Alex.";
     }
   }
   throw new RelayError(400, "Unknown tool.");

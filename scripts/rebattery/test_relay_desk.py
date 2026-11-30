@@ -120,6 +120,8 @@ def test_parse_event_reads_init_tools_errors_and_result():
     ("mcp__relay__crm_query", {"sql": "select"}, "Looked in the CRM"),
     ("mcp__relay__marketplace_account", {"email": "ben@x.co.uk"}, "Checked ben@x.co.uk on the marketplace"),
     ("mcp__relay__penny_price", {"battery": "ID.3 62"}, "Checked Penny's price for ID.3 62"),
+    ("mcp__relay__relay_call_slots", {"busy": []}, "Picked two call times from your calendar"),
+    ("mcp__claude_ai_Google_Calendar__list_events", {}, "Checked your calendar"),
     ("mcp__relay__attachment_text", {"message_id": "m"}, "Read the attachments"),
     ("mcp__claude_ai_Gmail__search_threads", {"query": "from:mathieu@x.fr"}, "Searched your mail for mathieu@x.fr"),
     ("mcp__claude_ai_Gmail__get_thread", {"thread_id": "t"}, "Read an email thread"),

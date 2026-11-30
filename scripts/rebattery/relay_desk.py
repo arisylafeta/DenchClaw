@@ -58,11 +58,13 @@ BUILTIN_TOOLS = ["Read", "Grep", "Glob", "WebSearch", "Skill", "ToolSearch"]
 # Paths the file tools may read. Read rules also govern Grep and Glob.
 READ_ROOTS = [f"{WORKDIR}/knowledgebase", f"{WORKDIR}/skills", f"{WORKDIR}/projects/rebattery-platform", f"{WORKDIR}/workspace/invoices", str(MEMORY_DIR)]
 GMAIL_READ = ["search_threads", "get_thread", "get_message", "list_drafts", "get_draft"]
+CALENDAR_READ = ["list_calendars", "list_events", "search_events", "get_event"]
 GRANOLA = ["search_meetings", "get_meetings", "search_transcripts", "get_meeting_transcript", "query_granola_meetings", "list_meetings"]
 ALLOWED_TOOLS = (
     ["mcp__relay"]
     + [f"mcp__claude_ai_Gmail__{t}" for t in GMAIL_READ]
     + [f"mcp__claude_ai_Granola__{t}" for t in GRANOLA]
+    + [f"mcp__claude_ai_Google_Calendar__{t}" for t in CALENDAR_READ]  # read only: to offer call times
     + ["WebSearch", "Skill", "ToolSearch"]
     + [f"Read(/{p}/**)" for p in READ_ROOTS]  # "//" marks an absolute path in a permission rule
 )
@@ -74,7 +76,8 @@ GMAIL_WRITES = ["create_draft", "update_draft", "delete_draft", "send_message", 
 DISALLOWED_TOOLS = (
     ["Bash", "Write", "Edit", "NotebookEdit", "WebFetch", "Agent", "Task"]
     + [f"mcp__claude_ai_Gmail__{t}" for t in GMAIL_WRITES]
-    + ["mcp__claude_ai_Supabase", "mcp__claude_ai_Google_Drive", "mcp__claude_ai_Google_Calendar", "mcp__claude_ai_Linear", "mcp__claude_ai_Notion", "mcp__claude_ai_Claude_Docs"]
+    + ["mcp__claude_ai_Supabase", "mcp__claude_ai_Google_Drive", "mcp__claude_ai_Google_Calendar__create_event", "mcp__claude_ai_Google_Calendar__update_event",
+       "mcp__claude_ai_Google_Calendar__delete_event", "mcp__claude_ai_Google_Calendar__respond_to_event", "mcp__claude_ai_Linear", "mcp__claude_ai_Notion", "mcp__claude_ai_Claude_Docs"]
 )
 
 
@@ -190,6 +193,7 @@ def trace_line(name: str, args: dict | None) -> str | None:
             "marketplace_deal": lambda: "Read a marketplace deal",
             "attachment_text": lambda: "Read the attachments",
             "penny_price": lambda: f"Checked Penny's price for {_short(a.get('battery'), 40)}",
+            "relay_call_slots": lambda: "Picked two call times from your calendar",
         }
         return lines[tool]() if tool in lines else None
     if server == "claude_ai_Gmail":
@@ -203,6 +207,8 @@ def trace_line(name: str, args: dict | None) -> str | None:
         if tool in ("search_meetings", "search_transcripts", "query_granola_meetings"):
             return f"Searched your Granola calls for {q}" if q else "Searched your Granola calls"
         return {"get_meetings": "Read the Granola notes", "get_meeting_transcript": "Read a Granola transcript", "list_meetings": "Looked through your Granola calls"}.get(tool)
+    if server == "claude_ai_Google_Calendar":
+        return "Checked your calendar"
     if tool == "WebSearch":
         return f"Searched the web for {_short(a.get('query'), 50)}"
     if tool == "Read":
