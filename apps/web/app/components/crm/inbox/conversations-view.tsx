@@ -6,6 +6,7 @@ import { InboxLayout } from "./inbox-layout";
 import { InboxToolbar } from "./inbox-toolbar";
 import { ThreadList } from "./thread-list";
 import { ConversationPane } from "./conversation-pane";
+import { saveConversation, savedConversation } from "@/lib/inbox-session";
 import { KeyboardShortcutsHelp } from "./keyboard-shortcuts-help";
 import { useInboxHotkeys } from "./use-inbox-hotkeys";
 import {
@@ -42,9 +43,11 @@ export function ConversationsView({
   const searchParams = useSearchParams();
 
   // ─── URL state ─────────────────────────────────────────────────────────
-  const initialThread = searchParams.get("thread");
+  // A thread in the URL wins; otherwise reopen the conversation that was open when the page was left.
+  const initialThread = searchParams.get("thread") ?? savedConversation();
   const search = new URLSearchParams(query).get("q") ?? "";
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(initialThread);
+  useEffect(() => { saveConversation(selectedThreadId); }, [selectedThreadId]);
   const [focusedIndex, setFocusedIndex] = useState<number>(0);
   const [helpOpen, setHelpOpen] = useState(false);
 

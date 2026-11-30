@@ -1,11 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Check, Copy, FileText, Pencil, Send } from "lucide-react";
+import { Check, Copy, FileText, Pencil, Send, Trash2 } from "lucide-react";
 import type { MailDraft } from "@/lib/mail-types";
 import { Loading } from "../../ui/shimmer";
 import { MessageBody } from "./message-body";
 import { DraftAttachments, attachmentIssues } from "./draft-attachments";
+import { confirmDeleteDraft, deleteDraft } from "./mail-drafts-view";
 
 type Load = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; draft: MailDraft };
 
@@ -112,13 +113,15 @@ async function call(url: string, method: string, body: unknown): Promise<MailDra
  * Content-tab view of one prepared mail draft. Unsent drafts can be edited here and sent after a confirmation.
  * `sendPath` lets an owning surface (an offer) send through its own route, so the record moves with the send.
  */
-export function MailDraftView({ draftId, sendPath, onSent }: { draftId: string; sendPath?: string; onSent?: () => void }) {
+export function MailDraftView({ draftId, sendPath, onSent, onDeleted }: { draftId: string; sendPath?: string; onSent?: () => void;
+  /** Shows Delete on an unsent draft; called once it is deleted (the workspace closes the tab). */
+  onDeleted?: () => void }) {
   const load = useMailDraft(draftId);
   const [copied, setCopied] = useState(false);
   // The latest version this tab saved; wins over the poll until the poll catches up.
   const [saved, setSaved] = useState<MailDraft | null>(null);
   const [edit, setEdit] = useState<{ subject: string; body: string; to: string; cc: string; bcc: string } | null>(null);
-  const [busy, setBusy] = useState<"save" | "send" | null>(null);
+  const [busy, setBusy] = useState<"save" | "send" | "delete" | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [notice, setNotice] = useState<{ tone: "error" | "ok"; text: string } | null>(null);
   const polled = load.status === "ready" ? load.draft : null;
@@ -164,6 +167,14 @@ export function MailDraftView({ draftId, sendPath, onSent }: { draftId: string; 
     } catch (error) { setConfirming(false); setNotice({ tone: "error", text: error instanceof Error ? error.message : "Could not send." }); }
     finally { setBusy(null); }
   }
+  async function remove() {
+    if (!confirmDeleteDraft(d.subject || "(no subject)")) {return;}
+    setBusy("delete"); setNotice(null);
+    const result = await deleteDraft(d.id);
+    setBusy(null);
+    if (result) {setNotice({ tone: "error", text: result }); return;}
+    onDeleted?.();
+  }
   return (
     <section aria-label="Email draft" className="flex h-full min-h-0 flex-col" style={{ background: "var(--color-surface)", color: "var(--color-text)" }}>
       <header className="relative flex min-h-14 shrink-0 items-center gap-2.5 border-b px-4 py-3 sm:px-6" style={{ borderColor: "var(--color-border)" }}>
@@ -185,6 +196,11 @@ export function MailDraftView({ draftId, sendPath, onSent }: { draftId: string; 
           {copied ? <Check className="size-3.5" aria-hidden /> : <Copy className="size-3.5" aria-hidden />}
           {copied ? "Copied" : "Copy"}
         </button>
+        {editable && onDeleted && !edit && (
+          <button type="button" onClick={() => void remove()} disabled={busy !== null} aria-label="Delete draft" title="Delete this draft" className={BUTTON} style={{ borderColor: "var(--color-border)" }}>
+            <Trash2 className="size-3.5" aria-hidden />{busy === "delete" ? "Deleting…" : "Delete"}
+          </button>
+        )}
         {editable && (
           <button type="button" onClick={() => setConfirming(true)} disabled={!!edit || busy !== null || !d.to_emails.length} aria-haspopup="dialog"
             title={edit ? "Save or cancel your edit first" : !d.to_emails.length ? "Add a recipient first" : "Send this email"}

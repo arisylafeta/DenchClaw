@@ -27,9 +27,10 @@ export function MailLineSkeleton({ index = 0 }: { index?: number }) {
   </div>;
 }
 
-export function MailLine({ id, prefix, name, nameTitle, email, subject, snippet, at, tag, onOpen, label, selected }: {
+export function MailLine({ id, prefix, name, nameTitle, email, subject, snippet, at, tag, actions, onOpen, label, selected }: {
   id: string; prefix?: string; name: string | null; nameTitle?: string; email: string | null; subject: string; snippet?: string | null; at: string | null;
-  tag?: ReactNode; onOpen?: () => void; label?: string; selected?: boolean;
+  /** Shown on hover beside the copy button (e.g. Delete on a draft). */
+  tag?: ReactNode; actions?: ReactNode; onOpen?: () => void; label?: string; selected?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
   const copy = (event: MouseEvent) => {
@@ -52,6 +53,7 @@ export function MailLine({ id, prefix, name, nameTitle, email, subject, snippet,
     </span>
     <span className="inline-flex shrink-0 items-center gap-2">
       {tag}
+      {actions}
       <span role="button" tabIndex={-1} onClick={copy} aria-label="Copy id" title={copied ? "Copied" : "Copy id"}
         className={`inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded transition-opacity hover:bg-[var(--color-surface-hover)] ${copied ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`} style={{ color: "var(--color-text-muted)" }}>
         {copied ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}

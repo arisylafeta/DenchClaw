@@ -1,5 +1,5 @@
-import { currentUser } from '@/lib/auth';
-import { readMailDraft } from '@/lib/crm-postgres/mail';
+import { ALLOWED_EMAILS, currentUser } from '@/lib/auth';
+import { deleteMailDraft, readMailDraft } from '@/lib/crm-postgres/mail';
 import { DraftActionError, editDraft, editableCopy, sameVersion } from '@/lib/mail-draft-actions';
 export const dynamic = 'force-dynamic';
 type Context = {params: Promise<{id:string}>};
@@ -35,4 +35,16 @@ export async function PATCH(req: Request, context: Context) {
   if (error instanceof DraftActionError) return Response.json({error: error.message},{status: error.status});
   throw error;
  }
+}
+/** Deletes an unsent draft. The draft's own mailbox owner or an admin only; shared, frozen, campaign and sent mail stay. */
+export async function DELETE(_req: Request, context: Context) {
+ const user = await currentUser();
+ if (!user) return Response.json({error:'Unauthorized'},{status:401});
+ const {id} = await context.params;
+ const result = await deleteMailDraft(id,user.id,ALLOWED_EMAILS.has(user.email.toLowerCase()));
+ if (result === 'missing') return Response.json({error:'Not found'},{status:404});
+ if (result === 'not_draft') return Response.json({error:'Only an unsent draft can be deleted. This one was sent, is sending or belongs to a campaign.'},{status:409});
+ if (result === 'forbidden') return Response.json({error:'Only the draft owner, Ari or Alex can delete this draft.'},{status:403});
+ console.info(`[mail] draft ${id} deleted by ${user.email}`);
+ return Response.json({ok:true});
 }

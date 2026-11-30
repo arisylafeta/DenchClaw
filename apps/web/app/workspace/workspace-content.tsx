@@ -3410,7 +3410,7 @@ function ContentRenderer({
       return <TradeListingTab listingId={content.listingId} onOpenListing={onOpenListing} onClose={onCloseTab} onTitle={onRenameTab} />;
 
     case "mail-draft":
-      return <MailDraftView key={content.draftId} draftId={content.draftId} />;
+      return <MailDraftView key={content.draftId} draftId={content.draftId} onDeleted={onCloseTab} />;
 
     case "mail-message":
       return <MailMessageView key={content.messageId} messageId={content.messageId} />;

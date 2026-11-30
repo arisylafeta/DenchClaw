@@ -18,7 +18,7 @@ const message = (overrides: Partial<MailMessageRow>): MailMessageRow => ({
   body_text: "Hello", body_html: null, body_preview: "Hello", sent_at: at, created_at: at, accepted_at: null, delivered_at: null, bounced_at: null, opened_at: null, clicked_at: null, replied_at: null, crm_visible: true, has_attachments: false, gmail_message_id: null, is_self: false, ...overrides,
 });
 beforeEach(() => {
-  navigation.params = new URLSearchParams(); navigation.replace.mockClear(); navigation.redirect.mockClear(); localStorage.clear();
+  navigation.params = new URLSearchParams(); navigation.replace.mockClear(); navigation.redirect.mockClear(); localStorage.clear(); sessionStorage.clear();
   Element.prototype.scrollIntoView = vi.fn();
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ items: [], nextCursor: null }))));
 });
@@ -239,5 +239,56 @@ describe("merged mail", () => {
     expect(screen.getByRole("button", { name: "Copy" })).toBeDisabled();
     expect(screen.getByRole("alert")).toHaveTextContent("No reply address");
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("coming back to Mail after opening a draft", () => {
+  it("starts on the folder, search and identity it was left on when the workspace URL dropped them", async () => {
+    navigation.params = new URLSearchParams("crm=inbox&view=drafts&identity=alex&q=battery&crmOnly=true");
+    const first = render(<InboxView />);
+    await screen.findByRole("tabpanel", { name: "Drafts" });
+    first.unmount();
+    // The workspace opens the draft tab, then the Mail tab again with a bare URL.
+    navigation.params = new URLSearchParams("crm=inbox");
+    navigation.replace.mockClear();
+    render(<InboxView />);
+    expect(await screen.findByRole("tabpanel", { name: "Drafts" })).toBeInTheDocument();
+    expect(navigation.replace).toHaveBeenCalledWith(expect.stringMatching(/view=drafts/), { scroll: false });
+    expect(navigation.replace.mock.calls.at(-1)?.[0]).toMatch(/identity=alex/);
+    expect(navigation.replace.mock.calls.at(-1)?.[0]).toMatch(/q=battery/);
+  });
+
+  it("lets a deep link win over the saved place", async () => {
+    navigation.params = new URLSearchParams("crm=inbox&view=drafts");
+    render(<InboxView />).unmount();
+    navigation.params = new URLSearchParams("crm=inbox&view=sent");
+    render(<InboxView />);
+    expect(await screen.findByRole("tabpanel", { name: "Sent" })).toBeInTheDocument();
+  });
+
+  it("deletes a draft from the Drafts list after asking, and leaves a campaign draft without the button", async () => {
+    navigation.params = new URLSearchParams("crm=inbox&view=drafts");
+    const rows = [
+      { id: "d1", state: "draft", identity_key: "alex", from_email: "alex@rebattery.io", to_emails: ["buyer@example.test"], subject: "Leaf packs", created_at: at, body_preview: "Hi" },
+      { id: "d2", state: "frozen", identity_key: "alex", from_email: "alex@rebattery.io", to_emails: ["list@example.test"], subject: "Supply update", created_at: at, body_preview: "News" },
+    ];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/mail/drafts/d1" && init?.method === "DELETE") {return new Response(JSON.stringify({ ok: true }));}
+      if (String(url).startsWith("/api/mail/drafts?")) {return new Response(JSON.stringify({ items: rows }));}
+      return new Response(JSON.stringify({ items: [], nextCursor: null }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    render(<InboxView />);
+    const del = await screen.findByRole("button", { name: "Delete draft: Leaf packs" });
+    expect(screen.queryByRole("button", { name: "Delete draft: Supply update" })).toBeNull();
+    fireEvent.click(del);
+    expect(fetchMock).not.toHaveBeenCalledWith("/api/mail/drafts/d1", expect.anything());
+    fireEvent.click(del);
+    await waitFor(() => expect(fetchMock.mock.calls.map((c) => [c[0], c[1]?.method])).toContainEqual(["/api/mail/drafts/d1", "DELETE"]));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Open draft: Leaf packs" })).toBeNull());
+    expect(fetchMock).toHaveBeenCalledWith("/api/mail/drafts/d1", { method: "DELETE" });
+    expect(confirm).toHaveBeenCalledTimes(2);
+    confirm.mockRestore();
   });
 });

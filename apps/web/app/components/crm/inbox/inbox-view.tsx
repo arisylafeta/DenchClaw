@@ -16,6 +16,7 @@ import { ChevronDown, Mail, Megaphone, MessageCircle, Search, SlidersHorizontal,
 import { formatAbsoluteDate, formatRelativeDate } from "../format-relative-date";
 import styles from "./mail.module.css";
 import { mailCounterparty } from "@/lib/mail-counterparty";
+import { hasInboxParams, inboxStartParams, saveInboxParams, saveInboxScroll, savedInboxScroll } from "@/lib/inbox-session";
 
 export type MailView = NonNullable<MailFilters["view"]>;
 const views: Record<MailView, string> = { conversations: "Conversations", campaigns: "Campaigns", drafts: "Drafts", sent: "Sent", followups: "Follow-ups", whatsapp: "WhatsApp" };
@@ -42,15 +43,17 @@ export function mailQuery(filters: MailFilters): string {
 export function InboxView({ onOpenPerson, onOpenDraft, initialView, initialCampaignId }: { onOpenPerson?: (id: string) => void; onOpenDraft?: (id: string, title: string) => void; initialView?: MailView; initialCampaignId?: string | null }) {
   const router = useRouter();
   const params = useSearchParams();
-  const requestedView = params.get("view");
+  // Coming back from a draft or another tab: start where the page was left, unless the URL says otherwise.
+  const [start] = useState(() => inboxStartParams(new URLSearchParams(params.toString())));
+  const requestedView = start.get("view");
   const [filters, setFilters] = useState<MailFilters>(() => ({
-    ...Object.fromEntries(["q", "from", "to", "thread", "identity", "direction", "transport", "purpose", "state", "event", "campaign", "since", "until"].map((key) => [key, params.get(key) ?? ""])),
-    view: initialView ?? (requestedView && requestedView in views ? requestedView as MailView : "conversations"), crmOnly: params.get("crmOnly") !== "false", ...(params.get("showInternal") === "true" ? { showInternal: true } : {}), limit: 100,
+    ...Object.fromEntries(["q", "from", "to", "thread", "identity", "direction", "transport", "purpose", "state", "event", "campaign", "since", "until"].map((key) => [key, start.get(key) ?? ""])),
+    view: initialView ?? (requestedView && requestedView in views ? requestedView as MailView : "conversations"), crmOnly: start.get("crmOnly") !== "false", ...(start.get("showInternal") === "true" ? { showInternal: true } : {}), limit: 100,
   }));
-  const [campaignId, setCampaignId] = useState<string | null>(initialCampaignId ?? params.get("campaignDetail"));
+  const [campaignId, setCampaignId] = useState<string | null>(initialCampaignId ?? start.get("campaignDetail"));
   const [filtersOpen, setFiltersOpen] = useState(false);
   // Search and filters live in a collapsible row to keep the page height for mail. It opens by itself when something is already filtered.
-  const [searchOpen, setSearchOpen] = useState(() => !!params.get("q") || ["from", "to", "thread", "identity", "direction", "transport", "purpose", "state", "event", "campaign", "since", "until"].some((key) => !!params.get(key)));
+  const [searchOpen, setSearchOpen] = useState(() => !!start.get("q") || ["from", "to", "thread", "identity", "direction", "transport", "purpose", "state", "event", "campaign", "since", "until"].some((key) => !!start.get(key)));
   const [campaignStatus, setCampaignStatus] = useState("");
   const query = mailQuery(filters);
   const view = filters.view ?? "conversations";
@@ -63,10 +66,42 @@ export function InboxView({ onOpenPerson, onOpenDraft, initialView, initialCampa
       if (value !== null) {next.set(key, value);} else {next.delete(key);}
     }
     if (campaignId) {next.set("campaignDetail", campaignId);} else {next.delete("campaignDetail");}
+    saveInboxParams(next);
+    // Also runs when the workspace rewrites the URL without this page's params (switching back to this tab), to put them back.
     if (next.toString() !== params.toString()) {router.replace(`/?${next.toString()}`, { scroll: false });}
   // URL is written from this page's state, not used as a second state owner.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, campaignId, router]);
+  }, [query, campaignId, router, hasInboxParams(params)]);
+  // The list's scroll position, per folder: saved as it scrolls, put back once the rows are there again.
+  const panel = useRef<HTMLElement | null>(null);
+  const rememberScroll = () => { if (panel.current && restoring.current === null) {saveInboxScroll(view, panel.current.scrollTop);} };
+  const restoring = useRef<number | null>(null);
+  useEffect(() => {
+    const target = savedInboxScroll(view);
+    if (!target) {return;}
+    restoring.current = target;
+    let frames = 0;
+    let handle = 0;
+    // The rows load after mount: wait (up to ~4s) until the list is tall enough, then scroll to where it was.
+    const step = () => {
+      const el = panel.current;
+      if (!el || restoring.current === null) {return;}
+      if (el.scrollHeight - el.clientHeight >= target || frames++ > 240) {
+        el.scrollTop = target;
+        restoring.current = null;
+        return;
+      }
+      handle = requestAnimationFrame(step);
+    };
+    handle = requestAnimationFrame(step);
+    const stop = () => { restoring.current = null; };
+    const el = panel.current;
+    el?.addEventListener("wheel", stop, { passive: true });
+    el?.addEventListener("touchstart", stop, { passive: true });
+    return () => { cancelAnimationFrame(handle); restoring.current = null; el?.removeEventListener("wheel", stop); el?.removeEventListener("touchstart", stop); };
+  // Only when the page mounts or the folder changes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
   const update = (key: string, value: string | boolean) => setFilters((current) => ({ ...current, [key]: value }));
   const activeFilters = Object.entries(filters).filter(([key, value]) => !["view", "q", "limit", "crmOnly", "showInternal"].includes(key) && value !== "" && value !== undefined);
   const searchCount = activeFilters.length + (filters.q ? 1 : 0);
@@ -123,7 +158,7 @@ export function InboxView({ onOpenPerson, onOpenDraft, initialView, initialCampa
       {mailViews.includes(view) && <nav role="tablist" aria-label="Mail folders" className={styles.subtabs}>
         {mailViews.map((key) => <button key={key} role="tab" aria-selected={view === key} className={styles.subtab} onClick={() => update("view", key)}>{views[key]}</button>)}
       </nav>}
-      <section role="tabpanel" aria-label={views[view]} className="min-h-0 min-w-0 flex-1 overflow-auto">
+      <section ref={panel} onScroll={rememberScroll} role="tabpanel" aria-label={views[view]} className="min-h-0 min-w-0 flex-1 overflow-auto">
         {view === "conversations" && <ConversationsView query={query} onSearchChange={(value) => update("q", value)} onOpenPerson={onOpenPerson} />}
         {view === "campaigns" && <CampaignsPanel campaignId={campaignId} onOpenCampaign={setCampaignId} onBack={() => setCampaignId(null)} onNavigatePerson={onOpenPerson ?? (() => undefined)} search={filters.q ?? ""} status={campaignStatus} />}
         {view === "whatsapp" && <WhatsappView query={`q=${encodeURIComponent(filters.q ?? "")}`} selectedId={filters.thread || undefined} onSelect={(chat) => update("thread", chat)} onOpenPerson={onOpenPerson} />}

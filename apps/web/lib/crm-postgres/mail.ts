@@ -1,4 +1,4 @@
-import { queryPg } from '../postgres';
+import { queryPg, withPgTransaction } from '../postgres';
 import { campaignReplyAtSql } from './mail-replies';
 import type { MailMessageSummary, MailDraft, DraftAttachment, MailDraftListRow, MailApproval, MailFilters, MailMessageRow, MailMessageListRow, MailPage, MailThread, MailFollowup, MailCampaignSummary, MailParticipant } from '../mail-types';
 import { listCampaigns, getCampaignDetail } from './campaigns';
@@ -233,4 +233,26 @@ export async function listMailDrafts(userId: string, limit = 50, filters: MailDr
   return queryPg<MailDraftListRow>(
     `select m.id,m.state,m.identity_key,m.from_email,coalesce(m.to_emails,'{}') as to_emails,m.subject,m.created_at,m.body_preview
      from mail_message m where ${where.join(' and ')} order by m.created_at desc, m.id limit ${bound}`, values);
+}
+
+export type DeleteDraftResult = 'ok' | 'missing' | 'not_draft' | 'forbidden';
+
+/**
+ * Deletes one unsent one-to-one draft, like discarding a draft in Gmail. Only a plain draft (not frozen, not part of a
+ * campaign, not sending or sent) goes, and only the draft's own mailbox owner or an admin may delete it; a shared draft
+ * (no owner) is admins only. Its tracked links go with it; Relay and follow-up pointers to it are cleared by their FKs.
+ */
+export async function deleteMailDraft(id: string, userId: string, isAdmin: boolean): Promise<DeleteDraftResult> {
+  return withPgTransaction(async (tx) => {
+    const found = await tx.query<{ state: string; campaign_id: string | null; mailbox_owner_id: string | null }>(
+      `select m.state, m.campaign_id, m.mailbox_owner_id from mail_message m
+        where m.id = $1 and m.direction = 'outbound' and ${mailboxScopeSql('m', '$2')} for update`, [id, userId]);
+    const row = found.rows[0];
+    if (!row) {return 'missing';}
+    if (row.state !== 'draft' || row.campaign_id) {return 'not_draft';}
+    if (row.mailbox_owner_id !== userId && !isAdmin) {return 'forbidden';}
+    await tx.query('delete from mail_message_link where message_id = $1', [id]);
+    const gone = await tx.query(`delete from mail_message where id = $1 and state = 'draft' and campaign_id is null returning id`, [id]);
+    return gone.rows.length ? 'ok' : 'not_draft';
+  });
 }
