@@ -3,6 +3,7 @@
 import { Fragment, memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { fenceAlignedText } from "./aligned-text";
 import type { NativeTranscriptProps } from "./types";
 import { ErrorCard } from "./panels";
 import { displayTurns, WorkBlock } from "./work-block";
@@ -49,7 +50,7 @@ function AnswerText({ text, live, renderMarkdown, onOpenArtifact, onSendPrompt }
   const withArtifacts = (value: string, keyPrefix: string) => !hasArtifactBlocks(value) ? markdown(value) : <>{splitArtifactBlocks(value).map((piece, index) => piece.type === "artifact"
     ? <ArtifactCard key={`${keyPrefix}-artifact-${index}-${"id" in piece.artifact ? piece.artifact.id : piece.artifact.path}`} artifact={piece.artifact} autoOpen={live} onOpen={onOpenArtifact} />
     : <Fragment key={`${keyPrefix}-text-${index}`}>{markdown(piece.text)}</Fragment>)}</>;
-  return <>{splitVisualBlocks(text).map((piece, index) => piece.type === "visual"
+  return <>{splitVisualBlocks(fenceAlignedText(text)).map((piece, index) => piece.type === "visual"
     ? <VisualBlock key={`visual-${index}`} code={piece.code} closed={piece.closed} onSendPrompt={onSendPrompt} />
     : <Fragment key={`piece-${index}`}>{withArtifacts(piece.text, `p${index}`)}</Fragment>)}</>;
 }
