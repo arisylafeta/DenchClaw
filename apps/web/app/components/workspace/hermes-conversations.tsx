@@ -8,7 +8,7 @@ import { FaDiscord, FaWhatsapp } from "react-icons/fa";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator } from "@/app/components/ui/dropdown-menu";
 import { motion } from "framer-motion";
 import { ProfileAvatar } from "./profile-avatar";
-import { botEntries, botConfig, botName, mainSession, type BotEntry } from "@/lib/hermes-bots";
+import { botEntries, botConfig, botName, mainSession, startsFreshChat, type BotEntry } from "@/lib/hermes-bots";
 import { useConversationReorderMotion } from "./use-conversation-reorder-motion";
 import styles from "./hermes-conversations.module.css";
 
@@ -516,7 +516,7 @@ export function HermesNewChatDialog({ chats }: { chats: HermesChatsController })
       {chats.error && <p role="alert" className="mt-2 text-xs text-red-600">{chats.error}</p>}
       <div className="mt-4 flex justify-end gap-2 text-sm">
         <button type="button" onClick={chats.closeDialog} className="rounded-lg px-3 py-1.5 hover:bg-[var(--color-surface-hover)]">Cancel</button>
-        <button type="button" disabled={chats.creating || !valid} onClick={() => void (mode === "solo" ? chats.openBot(bots[0]) : chats.create(bots))} className="rounded-lg bg-[var(--color-text)] px-3 py-1.5 text-[var(--color-bg)] disabled:opacity-40">{chats.creating ? "Creating…" : "Start chat"}</button>
+        <button type="button" disabled={chats.creating || !valid} onClick={() => void (mode === "solo" ? (startsFreshChat(bots[0]) ? chats.create(bots) : chats.openBot(bots[0])) : chats.create(bots))} className="rounded-lg bg-[var(--color-text)] px-3 py-1.5 text-[var(--color-bg)] disabled:opacity-40">{chats.creating ? "Creating…" : "Start chat"}</button>
       </div>
     </div>
   </div>;

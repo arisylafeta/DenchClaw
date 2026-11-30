@@ -3,10 +3,12 @@ import { canViewConversation, sourceSection, type HermesConversation } from "./h
 /**
  * single: one main session per bot (personal: one per user; shared: one for the team). Opening the bot continues it.
  * multi: ordinary chats; opening the bot starts a new one.
+ * freshChats (single only): the Bots row opens the main session, and New chat with the bot starts a fresh private chat
+ * that never becomes the main session (the main session is shared, so a private chat is out of its scope).
  */
 export type BotMode = "single" | "multi";
 export type BotScope = "personal" | "shared";
-export type BotConfig = { mode: BotMode; scope: BotScope; name?: string };
+export type BotConfig = { mode: BotMode; scope: BotScope; name?: string; freshChats?: boolean };
 
 const BOTS: Record<string, BotConfig> = {
   sorcerer: { mode: "single", scope: "personal", name: "Sourcing Requests" },
@@ -14,11 +16,17 @@ const BOTS: Record<string, BotConfig> = {
   dismantlercampaigns: { mode: "single", scope: "personal", name: "Dismantler Campaigns" },
   auctions: { mode: "single", scope: "personal", name: "Auctions" },
   support: { mode: "single", scope: "personal", name: "Support" },
-  // Ordinary chats (New chat starts a fresh one); the name keeps its display label.
-  enricho: { mode: "multi", scope: "personal", name: "Enricho" },
+  // Both: a shared main chat on the Bots row, and fresh private chats from New chat (Ari, 30 Nov 2026).
+  enricho: { mode: "single", scope: "shared", name: "Enricho", freshChats: true },
   recyclops: { mode: "single", scope: "personal", name: "Recycling Requests" },
 };
 const MULTI: BotConfig = { mode: "multi", scope: "personal" };
+
+/** New chat with this bot starts a fresh chat instead of reopening its main session. */
+export function startsFreshChat(profile: string): boolean {
+  const config = botConfig(profile);
+  return config.mode === "multi" || config.freshChats === true;
+}
 
 /** Display name for a bot; the Hermes profile id (and its sessions) stays the same. */
 export function botName(profile: string): string {
