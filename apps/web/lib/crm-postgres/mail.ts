@@ -235,21 +235,36 @@ export async function listMailDrafts(userId: string, limit = 50, filters: MailDr
      from mail_message m where ${where.join(' and ')} order by m.created_at desc, m.id limit ${bound}`, values);
 }
 
-export type DeleteDraftResult = 'ok' | 'missing' | 'not_draft' | 'forbidden';
+export type DeleteDraftResult = 'ok' | 'missing' | 'not_draft' | 'forbidden' | 'relay';
+
+/** Of these drafts, the ones this user may delete: unsent plain drafts (no campaign) that are not part of a Relay item,
+ * in their own mailbox, or any visible one for an admin. */
+export async function deletableDrafts(ids: string[], userId: string, isAdmin: boolean): Promise<Set<string>> {
+  if (!ids.length) {return new Set();}
+  const rows = await queryPg<{ id: string }>(
+    `select m.id from mail_message m
+      where m.id = any($1::text[]) and m.direction = 'outbound' and m.state = 'draft' and m.campaign_id is null
+        and ${mailboxScopeSql('m', '$2')} and ($3::boolean or m.mailbox_owner_id = $2)
+        and not exists (select 1 from relay_draft r where r.mail_message_id = m.id)`, [ids, userId, isAdmin]);
+  return new Set(rows.map((row) => row.id));
+}
 
 /**
  * Deletes one unsent one-to-one draft, like discarding a draft in Gmail. Only a plain draft (not frozen, not part of a
  * campaign, not sending or sent) goes, and only the draft's own mailbox owner or an admin may delete it; a shared draft
- * (no owner) is admins only. Its tracked links go with it; Relay and follow-up pointers to it are cleared by their FKs.
+ * (no owner) is admins only. A draft that belongs to a Relay item is refused: Relay owns it (skip it there). Its tracked
+ * links go with it; follow-up and interaction pointers to it are cleared by their FKs.
  */
 export async function deleteMailDraft(id: string, userId: string, isAdmin: boolean): Promise<DeleteDraftResult> {
   return withPgTransaction(async (tx) => {
-    const found = await tx.query<{ state: string; campaign_id: string | null; mailbox_owner_id: string | null }>(
-      `select m.state, m.campaign_id, m.mailbox_owner_id from mail_message m
-        where m.id = $1 and m.direction = 'outbound' and ${mailboxScopeSql('m', '$2')} for update`, [id, userId]);
+    const found = await tx.query<{ state: string; campaign_id: string | null; mailbox_owner_id: string | null; in_relay: boolean }>(
+      `select m.state, m.campaign_id, m.mailbox_owner_id, exists (select 1 from relay_draft r where r.mail_message_id = m.id) as in_relay
+         from mail_message m
+        where m.id = $1 and m.direction = 'outbound' and ${mailboxScopeSql('m', '$2')} for update of m`, [id, userId]);
     const row = found.rows[0];
     if (!row) {return 'missing';}
     if (row.state !== 'draft' || row.campaign_id) {return 'not_draft';}
+    if (row.in_relay) {return 'relay';}
     if (row.mailbox_owner_id !== userId && !isAdmin) {return 'forbidden';}
     await tx.query('delete from mail_message_link where message_id = $1', [id]);
     const gone = await tx.query(`delete from mail_message where id = $1 and state = 'draft' and campaign_id is null returning id`, [id]);

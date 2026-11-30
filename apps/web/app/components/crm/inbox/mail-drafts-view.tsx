@@ -28,6 +28,7 @@ export function MailDraftsView({ query, onOpenDraft }: { query: string; onOpenDr
   useEffect(() => {
     const controller = new AbortController();
     setState("loading");
+    setError(null);
     void fetch(`/api/mail/drafts?${query}`, { signal: controller.signal })
       .then(async (res) => {
         if (!res.ok) {throw new Error(`HTTP ${res.status}`);}
@@ -55,8 +56,8 @@ export function MailDraftsView({ query, onOpenDraft }: { query: string; onOpenDr
     <ul>{rows.map((row) => {
       const title = row.subject || "(No subject)";
       const to = row.to_emails.join(", ") || "no recipient";
-      // Campaign drafts (frozen) belong to their campaign and are not deleted one by one.
-      const actions = row.state === "draft"
+      // Only what this user may delete: not campaign drafts, Relay drafts or someone else's.
+      const actions = row.can_delete
         ? <span role="button" tabIndex={-1} aria-label={`Delete draft: ${title}`} title="Delete draft"
             onClick={(event) => void remove(event, row, title)}
             className={`inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded transition-opacity hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-error)] ${deleting === row.id ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}

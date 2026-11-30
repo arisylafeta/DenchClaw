@@ -44,7 +44,9 @@ export function InboxView({ onOpenPerson, onOpenDraft, initialView, initialCampa
   const router = useRouter();
   const params = useSearchParams();
   // Coming back from a draft or another tab: start where the page was left, unless the URL says otherwise.
-  const [start] = useState(() => inboxStartParams(new URLSearchParams(params.toString())));
+  // A Campaigns tab (initialView/initialCampaignId) is its own page: it neither restores nor saves the Mail page's place.
+  const standalone = !!initialView || !!initialCampaignId;
+  const [start] = useState(() => standalone ? new URLSearchParams(params.toString()) : inboxStartParams(new URLSearchParams(params.toString())));
   const requestedView = start.get("view");
   const [filters, setFilters] = useState<MailFilters>(() => ({
     ...Object.fromEntries(["q", "from", "to", "thread", "identity", "direction", "transport", "purpose", "state", "event", "campaign", "since", "until"].map((key) => [key, start.get(key) ?? ""])),
@@ -66,7 +68,7 @@ export function InboxView({ onOpenPerson, onOpenDraft, initialView, initialCampa
       if (value !== null) {next.set(key, value);} else {next.delete(key);}
     }
     if (campaignId) {next.set("campaignDetail", campaignId);} else {next.delete("campaignDetail");}
-    saveInboxParams(next);
+    if (!standalone) {saveInboxParams(next);}
     // Also runs when the workspace rewrites the URL without this page's params (switching back to this tab), to put them back.
     if (next.toString() !== params.toString()) {router.replace(`/?${next.toString()}`, { scroll: false });}
   // URL is written from this page's state, not used as a second state owner.
@@ -74,18 +76,24 @@ export function InboxView({ onOpenPerson, onOpenDraft, initialView, initialCampa
   }, [query, campaignId, router, hasInboxParams(params)]);
   // The list's scroll position, per folder: saved as it scrolls, put back once the rows are there again.
   const panel = useRef<HTMLElement | null>(null);
-  const rememberScroll = () => { if (panel.current && restoring.current === null) {saveInboxScroll(view, panel.current.scrollTop);} };
   const restoring = useRef<number | null>(null);
+  const saveFrame = useRef(0);
+  const rememberScroll = () => {
+    if (standalone || restoring.current !== null || saveFrame.current) {return;}
+    saveFrame.current = requestAnimationFrame(() => { saveFrame.current = 0; if (panel.current) {saveInboxScroll(view, panel.current.scrollTop);} });
+  };
   useEffect(() => {
-    const target = savedInboxScroll(view);
-    if (!target) {return;}
+    const el = panel.current;
+    const target = standalone ? 0 : savedInboxScroll(view);
+    if (!el) {return;}
+    // A folder with nothing saved starts at the top, not where the last folder was.
+    if (!target) {el.scrollTop = 0; return;}
     restoring.current = target;
     let frames = 0;
     let handle = 0;
     // The rows load after mount: wait (up to ~4s) until the list is tall enough, then scroll to where it was.
     const step = () => {
-      const el = panel.current;
-      if (!el || restoring.current === null) {return;}
+      if (restoring.current === null) {return;}
       if (el.scrollHeight - el.clientHeight >= target || frames++ > 240) {
         el.scrollTop = target;
         restoring.current = null;
@@ -95,13 +103,13 @@ export function InboxView({ onOpenPerson, onOpenDraft, initialView, initialCampa
     };
     handle = requestAnimationFrame(step);
     const stop = () => { restoring.current = null; };
-    const el = panel.current;
-    el?.addEventListener("wheel", stop, { passive: true });
-    el?.addEventListener("touchstart", stop, { passive: true });
-    return () => { cancelAnimationFrame(handle); restoring.current = null; el?.removeEventListener("wheel", stop); el?.removeEventListener("touchstart", stop); };
+    el.addEventListener("wheel", stop, { passive: true });
+    el.addEventListener("touchstart", stop, { passive: true });
+    return () => { cancelAnimationFrame(handle); restoring.current = null; el.removeEventListener("wheel", stop); el.removeEventListener("touchstart", stop); };
   // Only when the page mounts or the folder changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
+  useEffect(() => () => cancelAnimationFrame(saveFrame.current), []);
   const update = (key: string, value: string | boolean) => setFilters((current) => ({ ...current, [key]: value }));
   const activeFilters = Object.entries(filters).filter(([key, value]) => !["view", "q", "limit", "crmOnly", "showInternal"].includes(key) && value !== "" && value !== undefined);
   const searchCount = activeFilters.length + (filters.q ? 1 : 0);

@@ -43,8 +43,10 @@ export function ConversationsView({
   const searchParams = useSearchParams();
 
   // ─── URL state ─────────────────────────────────────────────────────────
-  // A thread in the URL wins; otherwise reopen the conversation that was open when the page was left.
-  const initialThread = searchParams.get("thread") ?? savedConversation();
+  // A thread in the URL wins; otherwise reopen the conversation that was open when the page was left, if it is still listed.
+  const urlThread = searchParams.get("thread");
+  const [initialThread] = useState(() => urlThread ?? savedConversation());
+  const checkSaved = useRef(!urlThread && !!initialThread);
   const search = new URLSearchParams(query).get("q") ?? "";
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(initialThread);
   useEffect(() => { saveConversation(selectedThreadId); }, [selectedThreadId]);
@@ -55,6 +57,12 @@ export function ConversationsView({
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!checkSaved.current || loading) {return;}
+    checkSaved.current = false;
+    // The saved conversation is gone or hidden by the current filters: open nothing rather than a thread the list does not show.
+    if (selectedThreadId && !threads.some((thread) => thread.id === selectedThreadId)) {setSelectedThreadId(null);}
+  }, [loading, threads, selectedThreadId]);
 
   // Persisted local state (star / read / selected)
   const workspaceId = "default";

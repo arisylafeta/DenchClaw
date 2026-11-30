@@ -31,6 +31,8 @@ export type MailApproval = { id: string; sha256: string; scope: 'pilot' | 'full'
 /** A file stored with an unsent draft (never the server path). */
 export type DraftAttachment = { filename: string; sha256: string; mediaType: string | null; sizeBytes: number | null };
 export type MailDraft = {
+  /** Set by the draft route: the signed-in user may delete it. */
+  can_delete?: boolean;
   id: string; state: string; identity_key: string | null; transport: MailTransport; purpose: MailPurpose | null;
   from_email: string | null; to_emails: string[]; cc_emails: string[]; bcc_emails: string[]; subject: string | null;
   body_text: string | null; body_html: string | null; thread_id: string | null; campaign_id: string | null;
@@ -40,7 +42,9 @@ export type MailDraft = {
   /** Added by the draft API: the copy a person edits, and the identity signature frozen after it (null when the draft has none). */
   editable?: { main: string; signature: string | null };
 };
-export type MailDraftListRow = Pick<MailDraft, 'id' | 'state' | 'identity_key' | 'from_email' | 'to_emails' | 'subject' | 'created_at'> & { body_preview: string | null };
+export type MailDraftListRow = Pick<MailDraft, 'id' | 'state' | 'identity_key' | 'from_email' | 'to_emails' | 'subject' | 'created_at'> & { body_preview: string | null;
+  /** Set by the routes: the signed-in user may delete this draft (see deletableDrafts). */
+  can_delete?: boolean };
 
 /** One scoped logged email. Detail includes its body for messages without a thread. */
 export type MailMessageSummary = {

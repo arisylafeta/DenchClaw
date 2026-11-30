@@ -258,6 +258,26 @@ describe("coming back to Mail after opening a draft", () => {
     expect(navigation.replace.mock.calls.at(-1)?.[0]).toMatch(/q=battery/);
   });
 
+  it("ignores the previous tab's own params (a table's view, a search) while the tab switch is in flight", async () => {
+    navigation.params = new URLSearchParams("crm=inbox&view=drafts&identity=alex");
+    render(<InboxView />).unmount();
+    navigation.params = new URLSearchParams("path=people&view=Warm&q=bob");
+    render(<InboxView />);
+    expect(await screen.findByRole("tabpanel", { name: "Drafts" })).toBeInTheDocument();
+    expect(navigation.replace.mock.calls.at(-1)?.[0]).toMatch(/identity=alex/);
+    expect(navigation.replace.mock.calls.at(-1)?.[0]).not.toMatch(/q=bob/);
+  });
+
+  it("keeps a Campaigns tab out of the Mail page's saved place", async () => {
+    navigation.params = new URLSearchParams("crm=inbox&view=sent");
+    render(<InboxView />).unmount();
+    navigation.params = new URLSearchParams("path=%7Ecampaigns");
+    render(<InboxView initialView="campaigns" initialCampaignId="c1" />).unmount();
+    navigation.params = new URLSearchParams("crm=inbox");
+    render(<InboxView />);
+    expect(await screen.findByRole("tabpanel", { name: "Sent" })).toBeInTheDocument();
+  });
+
   it("lets a deep link win over the saved place", async () => {
     navigation.params = new URLSearchParams("crm=inbox&view=drafts");
     render(<InboxView />).unmount();
@@ -269,8 +289,8 @@ describe("coming back to Mail after opening a draft", () => {
   it("deletes a draft from the Drafts list after asking, and leaves a campaign draft without the button", async () => {
     navigation.params = new URLSearchParams("crm=inbox&view=drafts");
     const rows = [
-      { id: "d1", state: "draft", identity_key: "alex", from_email: "alex@rebattery.io", to_emails: ["buyer@example.test"], subject: "Leaf packs", created_at: at, body_preview: "Hi" },
-      { id: "d2", state: "frozen", identity_key: "alex", from_email: "alex@rebattery.io", to_emails: ["list@example.test"], subject: "Supply update", created_at: at, body_preview: "News" },
+      { id: "d1", state: "draft", identity_key: "alex", from_email: "alex@rebattery.io", to_emails: ["buyer@example.test"], subject: "Leaf packs", created_at: at, body_preview: "Hi", can_delete: true },
+      { id: "d2", state: "frozen", identity_key: "alex", from_email: "alex@rebattery.io", to_emails: ["list@example.test"], subject: "Supply update", created_at: at, body_preview: "News", can_delete: false },
     ];
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === "/api/mail/drafts/d1" && init?.method === "DELETE") {return new Response(JSON.stringify({ ok: true }));}

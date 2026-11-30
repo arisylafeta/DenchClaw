@@ -1,5 +1,5 @@
 import { ALLOWED_EMAILS, currentUser } from '@/lib/auth';
-import { deleteMailDraft, readMailDraft } from '@/lib/crm-postgres/mail';
+import { deletableDrafts, deleteMailDraft, readMailDraft } from '@/lib/crm-postgres/mail';
 import { DraftActionError, editDraft, editableCopy, sameVersion } from '@/lib/mail-draft-actions';
 export const dynamic = 'force-dynamic';
 type Context = {params: Promise<{id:string}>};
@@ -12,7 +12,9 @@ export async function GET(_req: Request, context: Context) {
  if (!user) return Response.json({error:'Unauthorized'},{status:401});
  const {id} = await context.params;
  const draft = await readMailDraft(id,user.id);
- return draft ? Response.json(await withCopy(draft)) : Response.json({error:'Not found'},{status:404});
+ if (!draft) return Response.json({error:'Not found'},{status:404});
+ const canDelete = (await deletableDrafts([id],user.id,ALLOWED_EMAILS.has(user.email.toLowerCase()))).has(id);
+ return Response.json({...(await withCopy(draft)), can_delete: canDelete});
 }
 /** Edits the recipients, subject and/or main copy of an unsent draft. `updated_at` is the version the editor saw: a newer one wins. */
 export async function PATCH(req: Request, context: Context) {
@@ -41,10 +43,16 @@ export async function DELETE(_req: Request, context: Context) {
  const user = await currentUser();
  if (!user) return Response.json({error:'Unauthorized'},{status:401});
  const {id} = await context.params;
- const result = await deleteMailDraft(id,user.id,ALLOWED_EMAILS.has(user.email.toLowerCase()));
+ let result: Awaited<ReturnType<typeof deleteMailDraft>>;
+ try { result = await deleteMailDraft(id,user.id,ALLOWED_EMAILS.has(user.email.toLowerCase())); }
+ catch (error) {
+  console.error(`[mail] deleting draft ${id} failed`, error);
+  return Response.json({error:'Could not delete the draft. It may be sending right now; reload and try again.'},{status:409});
+ }
  if (result === 'missing') return Response.json({error:'Not found'},{status:404});
  if (result === 'not_draft') return Response.json({error:'Only an unsent draft can be deleted. This one was sent, is sending or belongs to a campaign.'},{status:409});
- if (result === 'forbidden') return Response.json({error:'Only the draft owner, Ari or Alex can delete this draft.'},{status:403});
+ if (result === 'relay') return Response.json({error:'This draft belongs to a Relay item. Skip or change it in Relay.'},{status:409});
+ if (result === 'forbidden') return Response.json({error:'Only the draft owner or an admin can delete this draft.'},{status:403});
  console.info(`[mail] draft ${id} deleted by ${user.email}`);
  return Response.json({ok:true});
 }

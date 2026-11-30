@@ -210,7 +210,7 @@ describe("MailDraftsView", () => {
 
 describe("MailDraftView delete", () => {
   it("offers Delete only in a tab that can close, and closes it once the draft is gone", async () => {
-    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => new Response(JSON.stringify(init?.method === "DELETE" ? { ok: true } : draft)));
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => new Response(JSON.stringify(init?.method === "DELETE" ? { ok: true } : { ...draft, can_delete: true })));
     vi.stubGlobal("fetch", fetchMock);
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     const onDeleted = vi.fn();
@@ -225,10 +225,17 @@ describe("MailDraftView delete", () => {
     confirm.mockRestore();
   });
 
+  it("hides Delete on a draft the user may not delete", async () => {
+    respond({ ...draft, can_delete: false });
+    render(<MailDraftView draftId="d1" onDeleted={vi.fn()} />);
+    await screen.findByRole("heading", { name: "Ioniq 5 battery enquiry" });
+    expect(screen.queryByRole("button", { name: "Delete draft" })).toBeNull();
+  });
+
   it("keeps the tab open and says why when the delete is refused", async () => {
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => init?.method === "DELETE"
       ? new Response(JSON.stringify({ error: "Only the draft owner, Ari or Alex can delete this draft." }), { status: 403 })
-      : new Response(JSON.stringify(draft))));
+      : new Response(JSON.stringify({ ...draft, can_delete: true }))));
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     const onDeleted = vi.fn();
     render(<MailDraftView draftId="d1" onDeleted={onDeleted} />);

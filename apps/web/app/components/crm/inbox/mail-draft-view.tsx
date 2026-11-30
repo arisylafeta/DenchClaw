@@ -196,7 +196,7 @@ export function MailDraftView({ draftId, sendPath, onSent, onDeleted }: { draftI
           {copied ? <Check className="size-3.5" aria-hidden /> : <Copy className="size-3.5" aria-hidden />}
           {copied ? "Copied" : "Copy"}
         </button>
-        {editable && onDeleted && !edit && (
+        {editable && onDeleted && d.can_delete && !edit && (
           <button type="button" onClick={() => void remove()} disabled={busy !== null} aria-label="Delete draft" title="Delete this draft" className={BUTTON} style={{ borderColor: "var(--color-border)" }}>
             <Trash2 className="size-3.5" aria-hidden />{busy === "delete" ? "Deleting…" : "Delete"}
           </button>

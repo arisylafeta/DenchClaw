@@ -20,16 +20,21 @@ function write(patch: Saved) {
   try { window.sessionStorage.setItem(KEY, JSON.stringify({ ...read(), ...patch })); } catch { /* storage unavailable */ }
 }
 
-/** True when the URL already says where the Mail page is (a deep link or a filter): it wins over the saved place. */
+/** The folders the page's `view` param names. Other pages use `view` too (a table's saved view), so only these count. */
+const INBOX_VIEWS = new Set(["conversations", "drafts", "sent", "followups", "whatsapp", "campaigns"]);
+
+/** True when the URL is the Mail page's own (crm=inbox) and already says where it is: it wins over the saved place.
+ * While a tab switch is in flight the URL can still be the previous page's, with keys such as q or view of its own. */
 export function hasInboxParams(params: URLSearchParams): boolean {
-  return INBOX_URL_KEYS.some((key) => params.has(key));
+  if (params.get("crm") !== "inbox") {return false;}
+  return INBOX_URL_KEYS.some((key) => key === "view" ? INBOX_VIEWS.has(params.get(key) ?? "") : params.has(key));
 }
 
-/** The params the Mail page starts from: the URL's when it has any of its own, else the ones saved last time. */
+/** The params the Mail page starts from: the URL's when it has its own, else only the ones saved last time. */
 export function inboxStartParams(params: URLSearchParams): URLSearchParams {
   if (hasInboxParams(params)) {return params;}
   const saved = new URLSearchParams(read().query ?? "");
-  const start = new URLSearchParams(params.toString());
+  const start = new URLSearchParams();
   for (const key of INBOX_URL_KEYS) { const value = saved.get(key); if (value !== null) {start.set(key, value);} }
   return start;
 }
