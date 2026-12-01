@@ -24,6 +24,16 @@ def test_supply_and_buy_need_their_own_signature():
         policy.signature(author('buy',BUY_HTML),{'body_html':'<p>Hello</p>'+SUPPLY_HTML})
 
 
+def test_campaign_sends_go_out_unsigned():
+    """Ari, 1 Dec 2026: campaigns to many people carry no signature; one-to-one mail still does."""
+    policy.signature(author('supply',SUPPLY_HTML),{'body_html':'<p>Hello</p>','campaign_id':'supply-update-x'})
+    policy.signature(author('supply',SUPPLY_HTML),{'body_html':'<p>Hello</p>','transport':'postmark-broadcast'})
+    with pytest.raises(Refused,match='signature_missing'):
+        policy.signature(author('supply',SUPPLY_HTML),{'body_html':'<p>Hello</p>','transport':'gmail'})
+    with pytest.raises(Refused,match='signature_missing'):
+        policy.signature(author('supply',SUPPLY_HTML),{'body_html':'<p>Hello</p>','transport':'postmark'})
+
+
 def test_supply_signature_refused_when_identity_has_no_signature_configured():
     with pytest.raises(Refused,match='signature_missing'):
         policy.signature(author('supply',''),{'body_html':'<p>Hello</p>'})

@@ -74,13 +74,16 @@ def _squeeze(markup):
 
 
 def signature(author, message):
-    """Every supply@ and buy@ send carries that identity's signature (Ari, 25 Nov 2026).
+    """Every one-to-one supply@ and buy@ send carries that identity's signature (Ari, 25 Nov 2026).
 
     The CRM signature is part of the draft body, so a draft created without it cannot
     be repaired at send time: the sender re-creates the draft instead of shipping
     an unsigned one.
     """
     if author.get('key') not in SIGNED_IDENTITIES:
+        return
+    # Campaigns (many recipients) go out unsigned (Ari, 1 Dec 2026): a campaign row, or the bulk broadcast stream.
+    if message.get('campaign_id') or message.get('transport') == 'postmark-broadcast':
         return
     wanted = _squeeze(author.get('signature_html'))
     if not wanted or wanted not in _squeeze(message.get('body_html')):
