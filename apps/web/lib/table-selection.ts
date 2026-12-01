@@ -60,9 +60,13 @@ export function formatTableSelectionContext(selection: TableSelectionContext): s
 			const values = selection.columns
 				.map((column) => `${column}: ${row.values[column] ?? ""}`)
 				.join("; ");
-			return `- row ${row.rowIndex + 1} (${row.entryId}): ${values}`;
+			return row.rowIndex < 0 ? `- (${row.entryId}): not on the loaded page` : `- row ${row.rowIndex + 1} (${row.entryId}): ${values}`;
 		});
-		const suffix = rows.length > preview.length ? `\n- ...${rows.length - preview.length} more selected rows` : "";
+		const rest = rows.slice(preview.length);
+		// List every remaining selected record by id so the agent can act on the whole selection.
+		const suffix = rest.length > 0
+			? `\n- ${rest.length} more selected rows (ids): ${rest.map((row) => row.entryId).join(", ")}`
+			: "";
 		return [
 			`[Selected table rows: ${selection.objectName}]`,
 			`${selection.rowCount} row${selection.rowCount === 1 ? "" : "s"} selected.`,

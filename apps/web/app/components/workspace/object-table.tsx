@@ -1084,12 +1084,13 @@ export function ObjectTable({
 				const rowIndex = localEntries.findIndex((entry) => getRowIdFromEntry(entry) === rowId);
 				const fallbackIndex = Number(rowId);
 				const resolvedIndex = rowIndex >= 0 ? rowIndex : (Number.isInteger(fallbackIndex) ? fallbackIndex : -1);
-				return { rowIndex: resolvedIndex, entry: localEntries[resolvedIndex] };
-			})
-			.filter(({ entry }) => entry);
+				return { rowId, rowIndex: resolvedIndex, entry: localEntries[resolvedIndex] };
+			});
 
 		if (selectedRows.length > 0) {
-			const rows = selectedRows.map(({ rowIndex, entry }) => {
+			const rows = selectedRows.map(({ rowId, rowIndex, entry }) => {
+				// A selected row outside the loaded page still counts: keep its id so the chat sees every selected record.
+				if (!entry) {return { rowIndex, entryId: rowId, values: {} };}
 				const values: Record<string, string> = {};
 				for (const [columnId, label] of selectionColumns) {
 					values[label] = readSelectionValue(entry, columnId, label);
