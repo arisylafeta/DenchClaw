@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+
 import { type ActionConfig } from "./action-button";
 
 export type BulkRunState = {
@@ -13,6 +15,8 @@ export type BulkRunState = {
 type BulkActionBarProps = {
 	selectedCount: number;
 	actions: Array<{ action: ActionConfig; fieldId: string }>;
+	/** Copy the selected row IDs to the clipboard; resolves true on success. */
+	onCopyIds?: () => Promise<boolean>;
 	onDeselectAll: () => void;
 	onBulkAction: (action: ActionConfig, fieldId: string) => void;
 	onBulkDelete: () => void;
@@ -132,7 +136,9 @@ export function BulkActionBar({
 	bulkRunStates,
 	onBulkEnrich,
 	enrichBusy,
+	onCopyIds,
 }: BulkActionBarProps) {
+	const [copied, setCopied] = useState(false);
 	if (selectedCount === 0) return null;
 
 	return (
@@ -183,6 +189,29 @@ export function BulkActionBar({
 				className="ml-auto pl-3 flex items-center gap-1.5"
 				style={{ borderLeft: actions.length > 0 ? "1px solid var(--color-border)" : "none" }}
 			>
+				{onCopyIds && (
+					<button
+						type="button"
+						onClick={async () => {
+							if (await onCopyIds()) {
+								setCopied(true);
+								setTimeout(() => setCopied(false), 1500);
+							}
+						}}
+						className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all hover:opacity-80"
+						style={{
+							background: "var(--color-surface-hover)",
+							border: "1px solid var(--color-border)",
+							color: "var(--color-text)",
+						}}
+						title={`Copy the IDs of the ${selectedCount} selected ${selectedCount === 1 ? "row" : "rows"}, one per line`}
+					>
+						<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+							<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+						</svg>
+						{copied ? "Copied" : "Copy IDs"}
+					</button>
+				)}
 				{onBulkEnrich && (
 					<button
 						type="button"

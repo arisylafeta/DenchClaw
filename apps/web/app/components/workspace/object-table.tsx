@@ -1556,6 +1556,17 @@ export function ObjectTable({
 		}
 	}, [getSelectedEntryIds, objectName, onRefresh, showToast]);
 
+	const handleCopyIds = useCallback(async () => {
+		const ids = getSelectedEntryIds();
+		if (ids.length === 0) return false;
+		try {
+			await navigator.clipboard.writeText(ids.join("\n"));
+			return true;
+		} catch {
+			return false;
+		}
+	}, [getSelectedEntryIds]);
+
 	const handleBulkDelete = useCallback(() => {
 		const count = getSelectedEntryIds().length;
 		if (count === 0) return;
@@ -1804,6 +1815,7 @@ export function ObjectTable({
 			onDeselectAll={() => setRowSelection({})}
 			onBulkAction={handleBulkAction}
 			onBulkDelete={handleBulkDelete}
+			onCopyIds={handleCopyIds}
 			bulkRunStates={bulkStates}
 			onBulkEnrich={enrichableColumns.length > 0 ? handleBulkEnrich : undefined}
 			enrichBusy={enrichmentProgress !== null}
