@@ -13,6 +13,11 @@ describe("hermes bots", () => {
 		expect(botEntries(["enricho", "sorcerer"], [], "user-1").map((entry) => entry.profile)).toEqual(["enricho", "sorcerer"]);
 	});
 
+	it("gives Jules Watcher the same both-ways setup as Enricho", () => {
+		expect(botConfig("papajules")).toMatchObject({ mode: "single", scope: "shared", freshChats: true });
+		expect(startsFreshChat("papajules")).toBe(true);
+	});
+
 	it("keeps Enricho's main chat on the shared chat, never a newer private one", () => {
 		const main = row("team-main", "team", 1);
 		const fresh = row("private-new", "private", 2);
@@ -20,7 +25,7 @@ describe("hermes bots", () => {
 	});
 
 	it("still treats the single-session bots as one main session", () => {
-		for (const profile of ["sorcerer", "papajules", "dismantlercampaigns", "auctions", "recyclops"]) {
+		for (const profile of ["sorcerer", "dismantlercampaigns", "auctions", "recyclops"]) {
 			expect(botConfig(profile).mode).toBe("single");
 			expect(startsFreshChat(profile)).toBe(false);
 		}

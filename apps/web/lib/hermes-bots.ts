@@ -12,7 +12,8 @@ export type BotConfig = { mode: BotMode; scope: BotScope; name?: string; freshCh
 
 const BOTS: Record<string, BotConfig> = {
   sorcerer: { mode: "single", scope: "personal", name: "Sourcing Requests" },
-  papajules: { mode: "single", scope: "personal", name: "Jules Watcher" },
+  // Both, like Enricho: shared main chat on the Bots row, fresh private chats from New chat (Ari, 2 Dec 2026).
+  papajules: { mode: "single", scope: "shared", name: "Jules Watcher", freshChats: true },
   dismantlercampaigns: { mode: "single", scope: "personal", name: "Dismantler Campaigns" },
   auctions: { mode: "single", scope: "personal", name: "Auctions" },
   support: { mode: "single", scope: "personal", name: "Support" },
