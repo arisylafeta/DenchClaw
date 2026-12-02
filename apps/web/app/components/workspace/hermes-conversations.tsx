@@ -320,7 +320,9 @@ export function HermesConversationList({ chats, workingKeys, awaitingKeys, backg
           try {
             const data = await (await fetch(`/api/hermes/conversations?q=${encodeURIComponent(text)}&scope=${scope}`)).json();
             if (!live) { return; }
-            if (Array.isArray(data?.sessions)) { setFound({ query: text, rows: data.sessions, done: scope === "week" }); }
+            const rows: HermesConversation[] = Array.isArray(data?.sessions) ? data.sessions : [];
+            setFound({ query: text, rows, done: scope === "week" || !Array.isArray(data?.sessions) });
+            if (!Array.isArray(data?.sessions)) { return; }
           } catch { if (live) { setFound((current) => current && { ...current, done: true }); } return; }
         }
       })();

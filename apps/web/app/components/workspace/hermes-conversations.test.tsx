@@ -266,7 +266,7 @@ describe("Hermes unified chat UI", () => {
     try {
       await user.click(screen.getByRole("button", { name: "Pin Alpha solo" }));
       await user.type(screen.getByRole("searchbox"), "missing");
-      expect(screen.getByText("No conversations match this search.")).toBeInTheDocument();
+      expect(await screen.findByText("No conversations match this search.")).toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "Clear search" })); expect(screen.getByText("Alpha solo")).toBeInTheDocument();
     } finally { storage.mockRestore(); }
   });
