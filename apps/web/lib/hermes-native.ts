@@ -322,9 +322,10 @@ export async function createConversation(profiles: string[], title?: string, act
 }
 /** `tail` reads only the newest rows: `skip` raw rows already shown, then about `limit` user/assistant messages. */
 export interface ConversationTail { skip: number; limit: number }
-export async function readConversation(key: string, sinceSeq = 0, probeCap?: number, actor?: ConversationActor, tail?: ConversationTail) {
+/** `session` is the already-fetched `/api/sessions/<id>` body, which saves a second round trip to Hermes. */
+export async function readConversation(key: string, sinceSeq = 0, probeCap?: number, actor?: ConversationActor, tail?: ConversationTail, session?: unknown) {
   const { access } = await authorizeNativeConversation(actor,key);
-  const result = await readAuthorizedConversation(key,sinceSeq,probeCap,access,tail);
+  const result = await readAuthorizedConversation(key,sinceSeq,probeCap,access,tail,session);
   // A slow upstream read must not release history after the owner makes it private.
   const current = await authorizeNativeConversation(actor,key);
   Object.assign(result.conversation,{ access: current.access });
@@ -345,7 +346,7 @@ export async function readRoomMemberConversation(parentKey: string, profile: str
   Object.assign(result.conversation,{ access: current.access });
   return result;
 }
-async function readAuthorizedConversation(key: string,sinceSeq: number,probeCap: number | undefined,access: ConversationAccess,tail?: ConversationTail) {
+async function readAuthorizedConversation(key: string,sinceSeq: number,probeCap: number | undefined,access: ConversationAccess,tail?: ConversationTail,prefetchedSession?: unknown) {
   const identity = parseConversationKey(key);
   if (identity.kind === "group") {
     const state = await groupRpc<RoomState>("groups.state", { room_id: identity.id });
@@ -380,8 +381,10 @@ async function readAuthorizedConversation(key: string,sinceSeq: number,probeCap:
   // include_compacted returns the summarized turns (and re-ID'd copies once, in display order).
   const historyPage = (offset: number, size = 500) => `${root}/messages?order=${probeCap || tail ? 'latest' : 'oldest'}&limit=${probeCap ? probeCap + 1 : size}&offset=${offset}&include_compacted=true`;
   const TAIL_CHUNK = 300;
-  const [sessionResponse, messagesResponse] = await Promise.all([nativeFetch(identity.profile, root), nativeFetch(identity.profile, historyPage(tail?.skip ?? 0, tail ? TAIL_CHUNK : 500))]);
-  const session = await sessionResponse.json();
+  const [session, messagesResponse] = await Promise.all([
+    prefetchedSession ?? nativeFetch(identity.profile, root).then(response => response.json()),
+    nativeFetch(identity.profile, historyPage(tail?.skip ?? 0, tail ? TAIL_CHUNK : 500)),
+  ]) as [any, Response];
   const messages: HermesMessage[] = [];
   const tools = new Map<string, Record<string, unknown>>();
   let page = await messagesResponse.json();

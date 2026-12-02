@@ -151,6 +151,14 @@ export class HermesChatService {
   async authorize(actor: ConversationActor | undefined,key: string, action: import("../conversation-access").AccessAction = "read") {
     return authorizeAccess(actor,key,action,() => this.source(key));
   }
+  private async sessionInfo(key: string): Promise<{ source: string | undefined; session?: unknown }> {
+    const identity = authorizeConversation(key);
+    const response = await nativeFetch(identity.profile, `/api/sessions/${encodeURIComponent(identity.id)}`, {}, this.newConversations.has(key) ? [404] : []);
+    if (response.status === 404 && this.newConversations.has(key)) {return { source: "crm" };}
+    this.newConversations.delete(key);
+    const session = await response.json();
+    return { source: (session.session ?? session).source, session };
+  }
   private async source(key: string): Promise<string | undefined> {
     const identity = authorizeConversation(key);
     const response = await nativeFetch(identity.profile, `/api/sessions/${encodeURIComponent(identity.id)}`, {}, this.newConversations.has(key) ? [404] : []);
@@ -167,14 +175,17 @@ export class HermesChatService {
     const key = conversationKey("solo", storedId, profile);
     const { access } = await this.authorize(actor,key);
     const pending = this.newConversations.get(key);
-    const source = await this.source(key);
     const retained = this.retainedKey(key);
+    // Independent reads start together: Hermes REST and the gateway socket each cost tens of ms, and far more under load.
+    const activeList = this.manager.call("session.active_list", { profile }).then(result => ({ result }), () => ({ result: undefined }));
+    const { source, session } = await this.sessionInfo(key);
+    const active = await activeList;
     let resume: LiveSessionSnapshot | undefined;
     let gateway: GatewayChatSnapshot["gateway"] = "connected";
     try {
       if (source !== "cron" && source !== "webhook") {
-        const active = await this.manager.call("session.active_list", { profile });
-        for (const row of active.sessions.filter(row => row.session_key === storedId)) {
+        if (!active.result) {throw new Error("gateway_unavailable");}
+        for (const row of active.result.sessions.filter(row => row.session_key === storedId)) {
           resume = await this.manager.attachLive(retained, row.id);
           if (resume) {break;}
         }
@@ -182,9 +193,20 @@ export class HermesChatService {
     } catch { gateway = "unavailable"; }
     // Frames received while REST is reading must remain replayable after this snapshot.
     const replay = resume?.replayBoundary ?? (() => { const state = this.manager.eventsSince(retained); return { generation: state.generation, seq: state.latestSeq }; })();
-    const history = pending && this.newConversations.has(key)
-      ? { conversation: pending, messages: [] }
-      : await readConversation(key,0,undefined,actor,{ skip: pageOptions?.before ?? 0, limit: pageOptions?.limit ?? 200 });
+    // Usage is a read of an existing runtime, never a reason to resume an idle chat.
+    // Older gateways may not implement it; history must remain available.
+    const live = gateway === "connected" && this.manager.session(retained)?.runtimeId;
+    // The goal card needs the goal even for an idle chat: live state when attached, else Hermes' persisted copy.
+    const [history, usage, liveGoal, persistedGoal, html] = await Promise.all([
+      pending && this.newConversations.has(key)
+        ? Promise.resolve({ conversation: pending, messages: [] as HermesMessage[] })
+        : readConversation(key,0,undefined,actor,{ skip: pageOptions?.before ?? 0, limit: pageOptions?.limit ?? 200 },session),
+      live ? this.manager.callSession(retained, "session.usage", { session_id: "" }).catch(() => null) : Promise.resolve(null),
+      live ? this.manager.callSession(retained, "session.control.read", { session_id: "" }).then(result => goalFromControl(result.control)).catch(() => undefined) : Promise.resolve(undefined),
+      persistedSessionGoal(profile, storedId),
+      lookupMessageHtml(profile, storedId),
+    ]);
+    const goal = liveGoal !== undefined ? liveGoal : persistedGoal;
     Object.assign(history.conversation,{ access });
     history.conversation.source = source;
     const agentWorkspace = resolveAgentWorkspacePrefix();
@@ -207,17 +229,6 @@ export class HermesChatService {
     const page = { messages, ...(olderCursor ? { olderCursor } : {}) };
     // A live turn whose prompt is not in the newest window started before it.
     const inflightBeforeWindow = Boolean(inflight?.user && !pageOptions && olderCursor && !inflightRow);
-    // Usage is a read of an existing runtime, never a reason to resume an idle chat.
-    // Older gateways may not implement it; history must remain available.
-    const usage = gateway === "connected" && this.manager.session(retained)?.runtimeId
-      ? await this.manager.callSession(retained, "session.usage", { session_id: "" }).catch(() => null)
-      : null;
-    // The goal card needs the goal even for an idle chat: live state when attached, else Hermes' persisted copy.
-    const liveGoal = gateway === "connected" && this.manager.session(retained)?.runtimeId
-      ? await this.manager.callSession(retained, "session.control.read", { session_id: "" }).then(result => goalFromControl(result.control)).catch(() => undefined)
-      : undefined;
-    const goal = liveGoal !== undefined ? liveGoal : await persistedSessionGoal(profile, storedId);
-    const html = await lookupMessageHtml(profile, storedId);
     const current = await this.authorize(actor,key);
     Object.assign(history.conversation,{ access: current.access });
     return { ...history, ...page, usage, gateway, goal, generation: replay.generation, seq: replay.seq,
