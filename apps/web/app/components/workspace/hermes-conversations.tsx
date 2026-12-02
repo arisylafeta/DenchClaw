@@ -308,18 +308,26 @@ function RenameInput({ initial, onSubmit, onCancel }: { initial: string; onSubmi
 export function HermesConversationList({ chats, workingKeys, awaitingKeys, backgroundKeys, onOpen, onDelete }: { chats: HermesChatsController; onDelete?: (sessionId: string) => void | Promise<void>; workingKeys?: Set<string>; awaitingKeys?: Set<string>; backgroundKeys?: Set<string>; onOpen?: () => void }) {
   const [query, setQuery] = useState("");
   // The list holds only the newest chats per profile; a search also asks the server's index so older chats and chats whose messages match are found.
-  const [found, setFound] = useState<{ query: string; rows: HermesConversation[] } | null>(null);
+  const [found, setFound] = useState<{ query: string; rows: HermesConversation[]; done: boolean } | null>(null);
   useEffect(() => {
     const text = query.trim();
     if (!text || !chats.enabled) { setFound(null); return; }
     let live = true;
+    // Message text is searched over the last day first, then the last week; titles match everywhere in both.
     const timer = setTimeout(() => {
-      void fetch(`/api/hermes/conversations?q=${encodeURIComponent(text)}`).then(r => r.json()).then(data => {
-        if (live && Array.isArray(data?.sessions)) setFound({ query: text, rows: data.sessions });
-      }).catch(() => undefined);
+      void (async () => {
+        for (const scope of ["day", "week"] as const) {
+          try {
+            const data = await (await fetch(`/api/hermes/conversations?q=${encodeURIComponent(text)}&scope=${scope}`)).json();
+            if (!live) { return; }
+            if (Array.isArray(data?.sessions)) { setFound({ query: text, rows: data.sessions, done: scope === "week" }); }
+          } catch { if (live) { setFound((current) => current && { ...current, done: true }); } return; }
+        }
+      })();
     }, 250);
     return () => { live = false; clearTimeout(timer); };
   }, [query, chats.enabled]);
+  const searching = Boolean(query.trim()) && chats.enabled && !(found && found.query === query.trim() && found.done);
   const listed = chats.listing?.sessions ?? [];
   const rows = filterConversations(found && found.query === query.trim() ? [...listed, ...found.rows.filter(row => !listed.some(known => known.key === row.key))] : listed, chats.filter);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -446,7 +454,7 @@ export function HermesConversationList({ chats, workingKeys, awaitingKeys, backg
   };
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-2 text-[var(--color-text)]" aria-label="Hermes conversations">
     <div className="flex items-center gap-1 pb-2">
-      <input type="search" aria-label="Search chats" placeholder="Search chats" value={query} onChange={(event) => setQuery(event.target.value)} className="h-9 min-w-0 flex-1 rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-2 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1" />
+      <input type="search" aria-label="Search chats" placeholder="Search chats" value={query} onChange={(event) => setQuery(event.target.value)} aria-busy={searching} className="h-9 min-w-0 flex-1 rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-2 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1" />
       <DropdownMenu>
         <DropdownMenuTrigger aria-label="Sort chats" title="Sort chats" className="relative flex h-11 w-11 items-center justify-center rounded-md text-[var(--color-chat-sidebar-muted)] hover:bg-[var(--color-surface-hover)] focus-visible:outline focus-visible:outline-2">
           <ArrowDownUp size={13} aria-hidden="true" />
@@ -486,7 +494,8 @@ export function HermesConversationList({ chats, workingKeys, awaitingKeys, backg
             className={`${styles.sectionSeparator} shrink-0 touch-none`} />}
         </Fragment>;
       })}
-      {chats.ready && !chats.error && !result.shown && !bots.length && <div className="p-3 text-xs text-[var(--color-chat-sidebar-muted)]"><p>{query ? "No conversations match this search." : `No conversations${chats.filter ? ` for ${chats.filter}` : ""} yet.`}</p>{query && <button type="button" className="mt-1 min-h-9 underline focus-visible:outline focus-visible:outline-2" onClick={() => setQuery("")}>Clear search</button>}</div>}
+      {searching && <div role="status" className="flex items-center gap-2 px-3 py-2 text-xs text-[var(--color-chat-sidebar-muted)]"><span className="h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />Searching messages...</div>}
+      {chats.ready && !chats.error && !searching && !result.shown && !bots.length && <div className="p-3 text-xs text-[var(--color-chat-sidebar-muted)]"><p>{query ? "No conversations match this search." : `No conversations${chats.filter ? ` for ${chats.filter}` : ""} yet.`}</p>{query && <button type="button" className="mt-1 min-h-9 underline focus-visible:outline focus-visible:outline-2" onClick={() => setQuery("")}>Clear search</button>}</div>}
     </div>
   </div>;
 }

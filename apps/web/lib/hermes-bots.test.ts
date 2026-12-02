@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HermesConversation } from "./hermes-conversations";
-import { botConfig, botEntries, botName, mainSession, startsFreshChat } from "./hermes-bots";
+import { botConfig, botEntries, botName, conversationTitle, mainSession, startsFreshChat } from "./hermes-bots";
 
 const row = (key: string, visibility: "team" | "private", updatedAt: number) =>
 	({ key, kind: "solo", profile: "enricho", source: "crm", title: key, updatedAt, access: { visibility, ownerId: "user-1", canShare: true, canDelete: true, canWrite: true, canApprove: true } }) as unknown as HermesConversation;
@@ -22,6 +22,15 @@ describe("hermes bots", () => {
 		const main = row("team-main", "team", 1);
 		const fresh = row("private-new", "private", 2);
 		expect(mainSession([main, fresh], "enricho", "user-1")?.key).toBe("team-main");
+	});
+
+	it("titles a bot's main chat by the bot name and its other chats by their own title, in sidebar and header alike", () => {
+		const main = row("team-main", "team", 1);
+		const fresh = row("private-new", "private", 2);
+		expect(conversationTitle(main, [main, fresh], "user-1", {})).toBe("Enricho");
+		expect(conversationTitle(fresh, [main, fresh], "user-1", {})).toBe("private-new");
+		expect(conversationTitle(undefined, [], "user-1", { profile: "recyclops", title: "Bot Chat" })).toBe("Recycling Requests");
+		expect(conversationTitle(undefined, [], "user-1", { profile: "enricho", title: "Bot Chat" })).toBe("Bot Chat");
 	});
 
 	it("still treats the single-session bots as one main session", () => {

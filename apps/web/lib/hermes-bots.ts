@@ -54,6 +54,19 @@ export function mainSession(rows: HermesConversation[], profile: string, userId:
   return main;
 }
 
+/**
+ * The one title for a chat, used by the sidebar and the chat header: a single bot's main session is called by the bot's
+ * name, every other chat by its own title. Without the listing (row not loaded yet) a single bot without fresh chats
+ * can only be its main session.
+ */
+export function conversationTitle(row: HermesConversation | undefined, rows: HermesConversation[], userId: string | null | undefined, fallback: { profile?: string; title?: string }): string {
+  const profile = row?.profile ?? fallback.profile;
+  if (profile && botConfig(profile).mode === "single") {
+    if (row ? mainSession(rows, profile, userId)?.key === row.key : !botConfig(profile).freshChats) return botName(profile);
+  }
+  return row?.title || fallback.title || "";
+}
+
 export type BotEntry = { profile: string; config: BotConfig; main: HermesConversation | null };
 
 /** The Bots section: single-session bots only, alphabetical. Multi bots are started from New chat. */

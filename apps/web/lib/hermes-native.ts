@@ -293,6 +293,27 @@ export async function listConversations(actor?: ConversationActor, options: { qu
   return { backend: "hermes", profiles, groupsAvailable: groupsConfigured(), warnings,
     sessions: sessions.toSorted((a, b) => b.updatedAt - a.updatedAt) };
 }
+/**
+ * Lean chat search for the sidebar: titles of every chat, plus messages from the last `windowDays` days. Reads only the
+ * session index and state.db (no upstream sync, group rooms or status lookups); the regular list keeps those fresh.
+ */
+export async function searchConversations(actor: ConversationActor | undefined, query: string, windowDays: number) {
+  requireActor(actor);
+  const text = query.trim().slice(0, 100);
+  const lists = await Promise.all(hermesProfiles().map(async (profile) => {
+    const rows: HermesConversation[] = (await listIndexedSessions(actor!, profile, LIST_LIMIT, [], text, windowDays))
+      .map(({ session, access }) => Object.assign(soloConversation(profile, session as NativeSession), { access }));
+    const ids = rows.map((row) => row.id);
+    const messaging = rows.filter(messagingConversation).map((row) => row.id);
+    const [names, projects] = await Promise.all([sessionDisplayNames(profile, messaging), sessionProjectLabels(profile, ids)]);
+    for (const row of rows) {
+      if (Object.hasOwn(names, row.id)) { row.title = names[row.id]; }
+      if (Object.hasOwn(projects, row.id)) { row.project = projects[row.id]; }
+    }
+    return rows;
+  }));
+  return { backend: "hermes", sessions: lists.flat().toSorted((a, b) => b.updatedAt - a.updatedAt) };
+}
 const MENTION_HANDLE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 /** Members are addressed as @<profile>; a profile that cannot be a mention handle falls back to a positional one. */
 export function roomMembers(profiles: string[]) {
