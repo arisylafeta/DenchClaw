@@ -4,9 +4,9 @@ import { useConversationNotifications } from "@/lib/hermes-chat/use-conversation
 import { closeHermesEventsClient } from "@/lib/hermes-chat/events-client";
 import { applyLiveStatus, subscribeLiveStatus, type LiveStatusState } from "@/lib/hermes-chat/live-status";
 import { applyChatView, automation, canViewConversation, conversationChannel, DEFAULT_VIEW, filterConversations, messagingConversation, parseChatView, type ChatView, type HermesConversation } from "@/lib/hermes-conversations";
-import { ArrowDownUp, ChevronRight, MessageCircle, Users, Pin, PinOff, Clock3, Hash, Pencil, Copy, MoreVertical, Share2, Trash2 } from "lucide-react";
+import { ArrowDownUp, SlidersHorizontal, ChevronRight, MessageCircle, Users, Pin, PinOff, Clock3, Hash, Pencil, Copy, MoreVertical, Share2, Trash2 } from "lucide-react";
 import { FaDiscord, FaWhatsapp } from "react-icons/fa";
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator } from "@/app/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuCheckboxItem, DropdownMenuSeparator } from "@/app/components/ui/dropdown-menu";
 import { motion } from "framer-motion";
 import { ProfileAvatar } from "./profile-avatar";
 import { botEntries, botConfig, botName, mainSession, startsFreshChat, type BotEntry } from "@/lib/hermes-bots";
@@ -17,6 +17,8 @@ type Listing = { userId: string; backend: string; transport?: "gateway" | "sse";
 export type NewChatMode = "solo" | "group";
 export type ChatStatus = "running" | "awaiting" | "background" | "done" | "idle";
 const SEEN_KEY = "hermes-chats-seen";
+/** Sidebar sections the filter menu can switch off. */
+const SECTION_FILTERS = [{ key: "pinned", label: "Pinned" }, { key: "bots", label: "Bots" }, { key: "mine", label: "My chats" }, { key: "shared", label: "Shared" }, { key: "group", label: "Groups" }];
 const VIEW_KEY = "hermes-chats-view";
 const ALIAS_KEY = "hermes-chats-aliases";
 const PROFILE_FILTER_KEY = "hermes-chats-profile-filter";
@@ -419,6 +421,8 @@ export function HermesConversationList({ chats, workingKeys, awaitingKeys, backg
     else blocks.unshift({ key: "pinned", label: "Pinned", count: pinnedBots.length, rows: [] });
   }
   if (unpinnedBots.length) blocks.splice(blocks[0]?.key === "pinned" ? 1 : 0, 0, { key: "bots", label: "Bots", count: unpinnedBots.length, rows: [] });
+  // Sections the user turned off in the filter menu (`view.hidden` holds their keys).
+  for (let index = blocks.length - 1; index >= 0; index--) if (view.hidden.includes(blocks[index].key)) blocks.splice(index, 1);
   const isOpen = (key: string) => !view.collapsed?.includes(key);
   // Only My chats flexes; when it is collapsed every section keeps its own height.
   const flexKey = blocks.some((b) => b.key === "mine") && isOpen("mine") ? "mine" : undefined;
@@ -458,8 +462,8 @@ export function HermesConversationList({ chats, workingKeys, awaitingKeys, backg
     <div className="flex items-center gap-1 pb-2">
       <input type="search" aria-label="Search chats" placeholder="Search chats" value={query} onChange={(event) => setQuery(event.target.value)} aria-busy={searching} className="h-9 min-w-0 flex-1 rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-2 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1" />
       <DropdownMenu>
-        <DropdownMenuTrigger aria-label="Sort chats" title="Sort chats" className="relative flex h-11 w-11 items-center justify-center rounded-md text-[var(--color-chat-sidebar-muted)] hover:bg-[var(--color-surface-hover)] focus-visible:outline focus-visible:outline-2">
-          <ArrowDownUp size={13} aria-hidden="true" />
+        <DropdownMenuTrigger aria-label="Sort and filter chats" title="Sort and filter chats" className="relative flex h-11 w-11 items-center justify-center rounded-md text-[var(--color-chat-sidebar-muted)] hover:bg-[var(--color-surface-hover)] focus-visible:outline focus-visible:outline-2">
+          <SlidersHorizontal size={13} aria-hidden="true" />{view.hidden.length > 0 && <span aria-hidden="true" className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-[var(--color-accent)]" />}
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className={styles.filterMenu}>
           <DropdownMenuGroup>
@@ -468,6 +472,11 @@ export function HermesConversationList({ chats, workingKeys, awaitingKeys, backg
               <DropdownMenuRadioItem value="recent">Most recent</DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="project">Project</DropdownMenuRadioItem>
             </DropdownMenuRadioGroup>
+          </DropdownMenuGroup>
+          <DropdownMenuSeparator />
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>Show</DropdownMenuLabel>
+            {SECTION_FILTERS.map(({ key, label }) => <DropdownMenuCheckboxItem key={key} checked={!view.hidden.includes(key)} closeOnClick={false} onCheckedChange={(on) => updateView({ ...view, hidden: on ? view.hidden.filter((id) => id !== key) : [...view.hidden, key] })}>{label}</DropdownMenuCheckboxItem>)}
           </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -497,7 +506,7 @@ export function HermesConversationList({ chats, workingKeys, awaitingKeys, backg
         </Fragment>;
       })}
       {searching && <div role="status" className="flex items-center gap-2 px-3 py-2 text-xs text-[var(--color-chat-sidebar-muted)]"><span className="h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />Searching messages...</div>}
-      {chats.ready && !chats.error && !searching && !result.shown && !bots.length && <div className="p-3 text-xs text-[var(--color-chat-sidebar-muted)]"><p>{query ? "No conversations match this search." : `No conversations${chats.filter ? ` for ${chats.filter}` : ""} yet.`}</p>{query && <button type="button" className="mt-1 min-h-9 underline focus-visible:outline focus-visible:outline-2" onClick={() => setQuery("")}>Clear search</button>}</div>}
+      {chats.ready && !chats.error && !searching && !blocks.length && <div className="p-3 text-xs text-[var(--color-chat-sidebar-muted)]"><p>{query ? "No conversations match this search." : view.hidden.length ? "Every section is switched off in the filter menu." : `No conversations${chats.filter ? ` for ${chats.filter}` : ""} yet.`}</p>{query && <button type="button" className="mt-1 min-h-9 underline focus-visible:outline focus-visible:outline-2" onClick={() => setQuery("")}>Clear search</button>}</div>}
     </div>
   </div>;
 }

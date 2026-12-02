@@ -3,7 +3,7 @@ import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { applyChatView as applyView, automation, conversationChannel, DEFAULT_VIEW, conversationKey, type HermesConversation } from "@/lib/hermes-conversations";
+import { applyChatView as applyView, parseChatView, automation, conversationChannel, DEFAULT_VIEW, conversationKey, type HermesConversation } from "@/lib/hermes-conversations";
 import { chatStatus, HermesConversationList, HermesNewChatDialog, useHermesConversations } from "./hermes-conversations";
 import { ProfileSwitcher } from "./profile-switcher";
 vi.mock("./profile-avatar", () => ({ ProfileAvatar: ({ name, working }: { name: string; working?: boolean }) => <span data-testid={`avatar-${name}`} data-working={working || undefined} /> }));
@@ -188,12 +188,12 @@ describe("Hermes unified chat UI", () => {
     expect(screen.queryByRole("region", { name: "Pinned" })).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.every(([url, init]) => !init?.method || url === "/api/hermes/pins")).toBe(true);
   });
-  it("persists project sorting without rerouting and offers only sorting in the menu", async () => {
+  it("persists project sorting without rerouting and offers sorting and section filters in the menu", async () => {
     sessions = [{ ...solo, key: "unknown", title: "Recent chat", updatedAt: 900 }, { ...solo, key: "project", title: "Project chat", project: "Beacon" }];
     const user = userEvent.setup(); const first = render(<Harness />);
     await user.click(await screen.findByRole("button", { name: "Open Recent chat" }));
-    screen.getByRole("button", { name: "Sort chats" }).focus(); await user.keyboard("{ArrowDown}");
-    expect(screen.queryByRole("menuitemcheckbox")).not.toBeInTheDocument();
+    screen.getByRole("button", { name: "Sort and filter chats" }).focus(); await user.keyboard("{ArrowDown}");
+    expect(screen.getAllByRole("menuitemcheckbox").map((item) => item.textContent)).toEqual(["Pinned", "Bots", "My chats", "Shared", "Groups"]);
     expect(screen.getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual(["Most recent", "Project"]);
     await user.click(screen.getByRole("menuitemradio", { name: /^Project$/ })); await user.keyboard("{Escape}");
     expect(screen.getAllByRole("button", { name: /^Open / }).map((button) => button.getAttribute("aria-label"))).toEqual(["Open Project chat", "Open Recent chat"]);
@@ -202,7 +202,7 @@ describe("Hermes unified chat UI", () => {
     expect(JSON.parse(localStorage.getItem("hermes-chats-view:user-a")!)).toMatchObject({ sortBy: "project" });
     first.unmount(); render(<Harness />);
     expect(await screen.findByRole("button", { name: "Open Project chat" })).toHaveTextContent("Beacon");
-    screen.getByRole("button", { name: "Sort chats" }).focus(); await user.keyboard("{ArrowDown}");
+    screen.getByRole("button", { name: "Sort and filter chats" }).focus(); await user.keyboard("{ArrowDown}");
     await user.click(screen.getByRole("menuitemradio", { name: "Most recent" })); await user.keyboard("{Escape}");
     expect(screen.getAllByRole("button", { name: /^Open / }).map((button) => button.getAttribute("aria-label"))).toEqual(["Open Recent chat", "Open Project chat"]);
   });
@@ -269,6 +269,13 @@ describe("Hermes unified chat UI", () => {
       expect(await screen.findByText("No conversations match this search.")).toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "Clear search" })); expect(screen.getByText("Alpha solo")).toBeInTheDocument();
     } finally { storage.mockRestore(); }
+  });
+});
+describe("chat section filter", () => {
+  it("hides a section the user switched off and remembers it", () => {
+    const rows = [solo, group];
+    expect(applyChatView(rows, { ...DEFAULT_VIEW, pins: [] }, "", new Date(), "user-a").sections.map((section) => section.key)).toContain("group");
+    expect(parseChatView({ ...DEFAULT_VIEW, hidden: ["group", "shared"] }).hidden).toEqual(["group", "shared"]);
   });
 });
 describe("chat view edge cases", () => {
