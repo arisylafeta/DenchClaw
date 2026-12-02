@@ -307,7 +307,7 @@ function RenameInput({ initial, onSubmit, onCancel }: { initial: string; onSubmi
 }
 export function HermesConversationList({ chats, workingKeys, awaitingKeys, backgroundKeys, onOpen, onDelete }: { chats: HermesChatsController; onDelete?: (sessionId: string) => void | Promise<void>; workingKeys?: Set<string>; awaitingKeys?: Set<string>; backgroundKeys?: Set<string>; onOpen?: () => void }) {
   const [query, setQuery] = useState("");
-  // The list holds only the newest chats per profile; a search also asks the server's index so older chats are found.
+  // The list holds only the newest chats per profile; a search also asks the server's index so older chats and chats whose messages match are found.
   const [found, setFound] = useState<{ query: string; rows: HermesConversation[] } | null>(null);
   useEffect(() => {
     const text = query.trim();
@@ -336,7 +336,7 @@ export function HermesConversationList({ chats, workingKeys, awaitingKeys, backg
   const mainKeys = new Set(allBots.flatMap((entry) => entry.main ? [entry.main.key] : []));
   const needle = query.trim().toLowerCase();
   const bots = chats.ready ? allBots.filter((entry) => (!chats.filter || entry.profile === chats.filter) && (!needle || entry.profile.toLowerCase().includes(needle) || botName(entry.profile).toLowerCase().includes(needle))) : [];
-  const result = applyChatView(rows.filter((row) => !mainKeys.has(row.key)), { ...view, pins: chats.pins ?? [] }, query, new Date(), userId);
+  const result = applyChatView(rows.filter((row) => !mainKeys.has(row.key)), { ...view, pins: chats.pins ?? [] }, query, new Date(), userId, found && found.query === query.trim() ? new Set(found.rows.map(row => row.key)) : undefined);
   const [liveHeights, setLiveHeights] = useState<Record<string, number> | null>(null);
   const bodies = useRef(new Map<string, HTMLDivElement>());
   const reorderMotion = useConversationReorderMotion(result.sections, JSON.stringify([view, chats.pins, query, chats.filter, chats.ready]));

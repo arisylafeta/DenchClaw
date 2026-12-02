@@ -96,10 +96,10 @@ export function sidebarConversation(row: HermesConversation): boolean {
   return key === "chats" || key === "group";
 }
 /** Sections: Pinned, My chats (private), Groups (group chats) and Shared (team). */
-export function applyChatView(rows: HermesConversation[], view: ChatView, query: string, _now = new Date(), userId?: string) {
+export function applyChatView(rows: HermesConversation[], view: ChatView, query: string, _now = new Date(), userId?: string, matchedKeys?: Set<string>) {
   const needle = query.trim().toLowerCase();
   const unique = [...new Map(rows.filter((row) => canViewConversation(row, userId)).map((row) => [row.key, row])).values()];
-  const searched = needle ? unique.filter((row) => row.title.toLowerCase().includes(needle) || row.participants.some((p) => p.name.toLowerCase().includes(needle))) : unique;
+  const searched = needle ? unique.filter((row) => matchedKeys?.has(row.key) || row.title.toLowerCase().includes(needle) || row.participants.some((p) => p.name.toLowerCase().includes(needle))) : unique;
   const shown = needle ? searched : searched.filter(sidebarConversation);
   const sections = new Map<string, ChatSection>();
   const pins = new Set(view.pins ?? []);
