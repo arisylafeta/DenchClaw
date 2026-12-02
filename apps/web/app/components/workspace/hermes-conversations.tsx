@@ -2,6 +2,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useConversationNotifications } from "@/lib/hermes-chat/use-conversation-notifications";
 import { closeHermesEventsClient } from "@/lib/hermes-chat/events-client";
+import { applyLiveStatus, subscribeLiveStatus, type LiveStatusState } from "@/lib/hermes-chat/live-status";
 import { applyChatView, automation, canViewConversation, conversationChannel, DEFAULT_VIEW, filterConversations, messagingConversation, parseChatView, type ChatView, type HermesConversation } from "@/lib/hermes-conversations";
 import { ArrowDownUp, ChevronRight, MessageCircle, Users, Pin, PinOff, Clock3, Hash, Pencil, Copy, MoreVertical, Share2, Trash2 } from "lucide-react";
 import { FaDiscord, FaWhatsapp } from "react-icons/fa";
@@ -50,6 +51,7 @@ export function formatChatDate(ms: number, now = new Date()) {
 }
 export function useHermesConversations() {
   const [listing, setListing] = useState<Listing | null>(null);
+  const [live, setLive] = useState<LiveStatusState | null>(null);
   const [filter, setFilter] = useState<string | null>(null);
   const account = useRef<string | null>(null);
   /** undefined until the first listing settles; null when the server verified no account; afterwards the last verified user, kept through transient failures. */
@@ -122,8 +124,10 @@ export function useHermesConversations() {
     let running = false;
     const run = () => { if (running) return; running = true; void reload().finally(() => { running = false; }); };
     run();
-    const timer = setInterval(run, 10_000);
-    return () => clearInterval(timer);
+    // Working/blocked flags arrive live from the status stream; this slower pass refreshes titles, order, background and new chats.
+    const timer = setInterval(run, 30_000);
+    const stopLive = subscribeLiveStatus({ onState: setLive, onSettled: run });
+    return () => { clearInterval(timer); stopLive(); };
   }, [reload]);
 
   // Chats first seen are baselined as read; later activity in a chat you are not viewing shows as "done".
@@ -137,7 +141,8 @@ export function useHermesConversations() {
       return next;
     });
   }, [listing, selected?.key]);
-  useConversationNotifications(listing?.sessions, selected?.key);
+  const liveSessions = useMemo(() => listing ? applyLiveStatus(listing.sessions, live) : undefined, [listing, live]);
+  useConversationNotifications(liveSessions, selected?.key);
   const select = (row: HermesConversation) => { if (!canViewConversation(row, account.current)) return; setSelected(row); setDialog(null); setError(null); };
   /** Opens a conversation that is not in the listing (deep link, old chat). Resolves false when it cannot be loaded. */
   const selectKey = useCallback(async (key: string): Promise<boolean> => {
@@ -247,7 +252,7 @@ export function useHermesConversations() {
     void reload();
   }, [reload]);
   const display = useCallback((row: HermesConversation) => messagingConversation(row) && Object.hasOwn(aliases, row.key) ? { ...row, title: aliases[row.key] } : row, [aliases]);
-  const displayListing = useMemo(() => listing ? { ...listing, sessions: listing.sessions.map(display) } : null, [listing, display]);
+  const displayListing = useMemo(() => listing && liveSessions ? { ...listing, sessions: liveSessions.map(display) } : null, [listing, liveSessions, display]);
   const displaySelected = useMemo(() => selected ? display(selected) : null, [selected, display]);
   return { enabled: listing?.backend === "hermes", ready, listing: displayListing, filter, setFilter: updateFilter, selected: displaySelected,
     forget: (key: string) => { if (selected?.key === key) setSelected(null); void reload(); },
