@@ -80,3 +80,15 @@ def test_preflight_refuses_an_unsigned_supply_send(monkeypatch):
         send.preflight(message,FakeDriver())
     message['body_html'] = '<p>Hello</p>' + SUPPLY_HTML
     assert send.preflight(message,FakeDriver())['key'] == 'supply'
+
+
+def test_recipient_vars_parse_and_reject(tmp_path):
+    import pytest
+    from rebattery_mail import campaign
+    from rebattery_mail.core import Refused
+    f = tmp_path / 'v.json'
+    f.write_text('{"A@X.com":{"subject":"S","greeting":"Hi team,"}}')
+    assert campaign.load_recipient_vars('@' + str(f)) == {'a@x.com': {'subject': 'S', 'greeting': 'Hi team,'}}
+    assert campaign.load_recipient_vars(None) == {}
+    with pytest.raises(Refused):
+        campaign.load_recipient_vars('{"a@x.com":{"Bad-Key":"x"}}')
