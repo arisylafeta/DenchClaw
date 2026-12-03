@@ -1,6 +1,6 @@
 import { queryPg } from "./postgres";
 import { readStateDb } from "./hermes-state-db";
-import { accessFor, externalSources, ConversationAccessError, type ConversationActor } from "./conversation-access";
+import { accessFor, accessUnavailable, externalSources, ConversationAccessError, type ConversationActor } from "./conversation-access";
 import type { ConversationAccess } from "./conversation-access";
 
 /**
@@ -78,7 +78,7 @@ type IndexRow = { stored_id: string; source: string | null; title: string | null
 /** Newest sessions of one profile the actor may see (own, team-shared, external), plus pinned ones. */
 export async function listIndexedSessions(actor: ConversationActor, profile: string, limit: number, pinned: string[], search = "", windowDays = 1): Promise<Array<{ session: IndexedSession; access: ConversationAccess }>> {
   try { return await listIndexed(actor, profile, limit, pinned, search, windowDays); }
-  catch (error) { if (error instanceof ConversationAccessError) { throw error; } throw new ConversationAccessError(503, "conversation_access_unavailable"); }
+  catch (error) { if (error instanceof ConversationAccessError) { throw error; } throw accessUnavailable(`listing ${profile} sessions`, error); }
 }
 /**
  * Ids of the chats whose messages contain every search term, newest hits first. Uses the state.db trigram FTS index

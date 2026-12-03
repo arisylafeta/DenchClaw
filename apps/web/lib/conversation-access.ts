@@ -6,7 +6,12 @@ export type ConversationActor = AuthenticatedUser;
 export type ConversationAccess = { visibility: "private" | "team"; ownerId: string | null; canShare: boolean; canDelete: boolean; canWrite: boolean; canApprove: boolean };
 export type AccessAction = "read" | "write" | "share" | "delete" | "derive" | "approve";
 export class ConversationAccessError extends Error {
-  constructor(public readonly status: number, message: string) { super(message); }
+  constructor(public readonly status: number, message: string, options?: { cause?: unknown }) { super(message, options); }
+}
+/** The client only ever sees the generic 503; the underlying database error is logged here so an outage is diagnosable. */
+export function accessUnavailable(where: string, cause: unknown): ConversationAccessError {
+  console.error(`[conversation-access] ${where} failed:`, cause instanceof Error ? cause.message : cause);
+  return new ConversationAccessError(503, "conversation_access_unavailable", { cause });
 }
 export const externalSources = new Set(["discord", "whatsapp", "cli", "tui", "telegram", "slack", "signal", "matrix", "mattermost", "sms", "email", "cron", "webhook", "local"]);
 type AccessRow = { owner_id: string | null; creator_id: string | null; origin: string; visibility: "private" | "team"; version: number; deleted_at: string | null };
@@ -30,7 +35,7 @@ export function accessFor(row: AccessRow, actor: ConversationActor, action: Acce
 }
 async function db<T extends Record<string, unknown>>(sql: string, params: readonly unknown[]) {
   try { return await queryPg<T>(sql, params); }
-  catch { throw new ConversationAccessError(503, "conversation_access_unavailable"); }
+  catch (error) { throw accessUnavailable(sql.trim().split(/\s+/).slice(0, 4).join(" "), error); }
 }
 export async function authorizeAccess(actor: ConversationActor | undefined, key: string, action: AccessAction = "read", source?: () => Promise<string | undefined>) {
   const user = requireActor(actor); const identity = canonicalIdentity(key);
