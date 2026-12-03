@@ -148,6 +148,9 @@ describe("Hermes unified chat UI", () => {
     expect(chatStatus({ ...group, working: true, blocked: true }, { ...base, seen: {} }, true)).toBe("awaiting");
     expect(chatStatus({ ...solo, updatedAt: 500 }, { ...base, seen: { [solo.key]: 100 } })).toBe("done");
     expect(chatStatus({ ...solo, updatedAt: 500 }, { ...base, selected: solo, seen: { [solo.key]: 100 } })).toBe("idle");
+    // The server watermark outranks this browser's seen map, so the dot follows Ari across devices.
+    expect(chatStatus({ ...solo, updatedAt: 500, unread: true }, { ...base, seen: { [solo.key]: 900 } })).toBe("done");
+    expect(chatStatus({ ...solo, updatedAt: 500, unread: false }, { ...base, seen: { [solo.key]: 100 } })).toBe("idle");
     expect(chatStatus({ ...solo, working: null }, { ...base, seen: {} })).toBe("idle");
     expect(chatStatus({ ...solo, working: false, background: true }, { ...base, seen: {} })).toBe("background");
     expect(chatStatus({ ...solo, working: false }, { ...base, seen: {} }, false, false, true)).toBe("background");

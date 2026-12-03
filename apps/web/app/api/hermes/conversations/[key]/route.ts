@@ -14,9 +14,16 @@ export async function PATCH(req: Request, context: Context) {
   if (resolveAgentBackend() !== "hermes") {return Response.json({ error: "Hermes is not enabled" }, { status: 404 });}
   try {
     const key = (await context.params).key;
-    await authorizeNativeConversation(actor,key,"write");
     const identity = parseConversationKey(key);
-    const { title } = await req.json();
+    const body = await req.json();
+    // Opening a chat marks it read on the server (Hermes sessions.last_read_at); viewing is enough, no write access needed.
+    if (body?.read === true && body.title === undefined) {
+      await authorizeNativeConversation(actor,key);
+      if (identity.kind === "solo") {await nativeFetch(identity.profile, `/api/sessions/${encodeURIComponent(identity.id)}`, { method: "PATCH", body: JSON.stringify({ unread: false }) });}
+      return Response.json({ read: true });
+    }
+    await authorizeNativeConversation(actor,key,"write");
+    const { title } = body;
     if (typeof title !== "string" || !title.trim() || title.length > 200) {return Response.json({ error: "A title of at most 200 characters is required" }, { status: 400 });}
     // Body parsing can outlive a revocation. Recheck after validation, before mutation.
     await authorizeNativeConversation(actor,key,"write");

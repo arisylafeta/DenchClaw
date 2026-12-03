@@ -11,6 +11,8 @@ import { conversationKey, messagingConversation, parseConversationKey, type Herm
 import { sessionDisplayNames } from "./hermes-session-names";
 import { sessionProjectLabels } from "./hermes-session-projects";
 import { recentSessionActivity } from "./hermes-session-activity";
+import { lastMessagePreviews, sessionReadWatermarks, unreadFrom } from "./hermes-session-read-state";
+import { isBotChat } from "./hermes-bots";
 import { hermesChatTransport } from "./hermes-gateway/transport-flag";
 import { getHermesGatewayManager, type HermesGatewayManager } from "./hermes-gateway/manager";
 
@@ -221,6 +223,14 @@ export async function listConversations(actor?: ConversationActor, options: { qu
         Object.assign(projects, await sessionProjectLabels(profile, rows.slice(offset, offset + 200).map((row) => row.id)));
       }
       for (const row of rows) {if (Object.hasOwn(projects, row.id)) {row.project = projects[row.id];}}
+      // Server read state (shared by every browser) and the Bot Chat preview.
+      const marks = new Map<string, number>();
+      for (let offset = 0; offset < rows.length; offset += 200) {
+        for (const [id, mark] of sessionReadWatermarks(profile, rows.slice(offset, offset + 200).map((row) => row.id))) {marks.set(id, mark);}
+      }
+      for (const row of rows) {const unread = unreadFrom(marks.get(row.id), row.updatedAt); if (unread !== undefined) {row.unread = unread;}}
+      const botChats = rows.filter(isBotChat).map((row) => row.id);
+      if (botChats.length) {const previews = lastMessagePreviews(profile, botChats.slice(0, 200)); for (const row of rows) {const text = previews.get(row.id); if (text) {row.preview = text;}}}
       return rows;
     } catch (error) { if (error instanceof ConversationAccessError) {throw error;} warnings.push(`Could not load chats for ${profile}`); return []; }
   }));

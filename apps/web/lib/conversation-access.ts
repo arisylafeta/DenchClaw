@@ -8,7 +8,7 @@ export type AccessAction = "read" | "write" | "share" | "delete" | "derive" | "a
 export class ConversationAccessError extends Error {
   constructor(public readonly status: number, message: string) { super(message); }
 }
-export const externalSources = new Set(["discord", "whatsapp", "cli", "tui", "telegram", "slack", "signal", "matrix", "mattermost", "sms", "email", "cron", "webhook"]);
+export const externalSources = new Set(["discord", "whatsapp", "cli", "tui", "telegram", "slack", "signal", "matrix", "mattermost", "sms", "email", "cron", "webhook", "local"]);
 type AccessRow = { owner_id: string | null; creator_id: string | null; origin: string; visibility: "private" | "team"; version: number; deleted_at: string | null };
 export function canonicalIdentity(key: string) {
   try {

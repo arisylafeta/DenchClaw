@@ -40,4 +40,23 @@ describe("hermes bots", () => {
 		}
 		expect(startsFreshChat("devon")).toBe(true);
 	});
+
+	const botChat = (profile: string, updatedAt: number, title = "Bot Chat") =>
+		({ key: `${profile}-${updatedAt}`, kind: "solo", profile, source: "local", title, updatedAt, access: { visibility: "team", ownerId: null, canShare: false, canDelete: true, canWrite: true, canApprove: true } }) as unknown as HermesConversation;
+
+	it("opens the canonical Bot Chat for single and multi bots, newest first", () => {
+		const older = botChat("recyclops", 1), newer = botChat("recyclops", 2), crm = { ...row("crm-chat", "private", 9), profile: "recyclops" };
+		expect(mainSession([older, newer, crm], "recyclops", "user-1")?.key).toBe("recyclops-2");
+		expect(mainSession([botChat("devon", 1)], "devon", "user-1")?.key).toBe("devon-1");
+		expect(mainSession([botChat("devon", 1, "Reply OK")], "devon", "user-1")).toBeNull();
+		// A shared bot opens the Bot Chat too, never a newer private chat.
+		expect(mainSession([botChat("enricho", 1), row("private-new", "private", 5)], "enricho", "user-1")?.key).toBe("enricho-1");
+	});
+
+	it("lists a multi bot only when it has a Bot Chat, and names it by the bot", () => {
+		const rows = [botChat("devon", 1)];
+		expect(botEntries(["devon", "matcha", "recyclops"], rows, "user-1").map((entry) => entry.profile)).toEqual(["devon", "recyclops"]);
+		expect(conversationTitle(rows[0], rows, "user-1", {})).toBe("devon");
+		expect(conversationTitle(botChat("recyclops", 1), [botChat("recyclops", 1)], "user-1", {})).toBe("Recycling Requests");
+	});
 });

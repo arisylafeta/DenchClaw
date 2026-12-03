@@ -17,6 +17,10 @@ export type HermesConversation = {
   background?: boolean | null;
   /** Hermes session source for solo chats (cron, webhook, discord, desktop, …). */
   source?: string;
+  /** Last message text for a Bot Chat row (sidebar preview). */
+  preview?: string;
+  /** Server read state (Hermes sessions.last_read_at): true when activity postdates it. Absent when the chat was never tracked. */
+  unread?: boolean;
   /** Group needs attention in Hermes (approval, retry or cancellation). */
   blocked?: boolean | null;
 };

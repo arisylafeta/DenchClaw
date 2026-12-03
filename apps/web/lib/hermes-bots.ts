@@ -38,13 +38,23 @@ export function botConfig(profile: string): BotConfig {
   return Object.hasOwn(BOTS, profile) ? BOTS[profile] : MULTI;
 }
 
+/** The canonical Bot Chat Hermes keeps per profile: source "local", titled "Bot Chat". Cron bot-chat delivery and bot-to-bot messages land here. */
+export function isBotChat(row: HermesConversation): boolean {
+  return row.kind === "solo" && row.source === "local" && /^Bot Chat\b/.test(row.title);
+}
+
 /**
- * The bot's main session: its newest ordinary chat in the bot's scope. Compression continues a session under a newer id,
+ * The bot's main session. Every bot opens its canonical Bot Chat when it has one (newest if compression continued it).
+ * Without one, a single bot falls back to its newest ordinary chat in the bot's scope. Compression continues a session under a newer id,
  * so the newest chat is also the tip of the main session's chain. Scheduled, messaging and group sessions never qualify.
  */
 export function mainSession(rows: HermesConversation[], profile: string, userId: string | null | undefined): HermesConversation | null {
   const { mode, scope } = botConfig(profile);
-  if (mode !== "single") return null;
+  let botChat: HermesConversation | null = null;
+  for (const row of rows) {
+    if (row.profile === profile && isBotChat(row) && canViewConversation(row, userId) && (!botChat || row.updatedAt > botChat.updatedAt)) botChat = row;
+  }
+  if (botChat || mode !== "single") return botChat;
   let main: HermesConversation | null = null;
   for (const row of rows) {
     if (row.kind !== "solo" || row.profile !== profile || sourceSection(row).key !== "chats" || !canViewConversation(row, userId)) continue;
@@ -61,6 +71,7 @@ export function mainSession(rows: HermesConversation[], profile: string, userId:
  */
 export function conversationTitle(row: HermesConversation | undefined, rows: HermesConversation[], userId: string | null | undefined, fallback: { profile?: string; title?: string }): string {
   const profile = row?.profile ?? fallback.profile;
+  if (profile && row && isBotChat(row) && mainSession(rows, profile, userId)?.key === row.key) return botName(profile);
   if (profile && botConfig(profile).mode === "single") {
     if (row ? mainSession(rows, profile, userId)?.key === row.key : !botConfig(profile).freshChats) return botName(profile);
   }
@@ -69,10 +80,10 @@ export function conversationTitle(row: HermesConversation | undefined, rows: Her
 
 export type BotEntry = { profile: string; config: BotConfig; main: HermesConversation | null };
 
-/** The Bots section: single-session bots only, alphabetical. Multi bots are started from New chat. */
+/** The Bots section, alphabetical: every single-session bot, plus any multi bot that has a Bot Chat. Other multi bots are started from New chat. */
 export function botEntries(profiles: string[], rows: HermesConversation[], userId: string | null | undefined): BotEntry[] {
   return [...new Set(profiles)]
-    .filter((profile) => botConfig(profile).mode === "single")
     .map((profile) => ({ profile, config: botConfig(profile), main: mainSession(rows, profile, userId) }))
+    .filter((entry) => entry.config.mode === "single" || entry.main)
     .sort((a, b) => botName(a.profile).localeCompare(botName(b.profile)));
 }

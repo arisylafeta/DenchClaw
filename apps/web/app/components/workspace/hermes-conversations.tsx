@@ -9,7 +9,7 @@ import { FaDiscord, FaWhatsapp } from "react-icons/fa";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuCheckboxItem, DropdownMenuSeparator } from "@/app/components/ui/dropdown-menu";
 import { motion } from "framer-motion";
 import { ProfileAvatar } from "./profile-avatar";
-import { botEntries, botConfig, botName, mainSession, startsFreshChat, type BotEntry } from "@/lib/hermes-bots";
+import { botEntries, botConfig, isBotChat, botName, mainSession, startsFreshChat, type BotEntry } from "@/lib/hermes-bots";
 import { useConversationReorderMotion } from "./use-conversation-reorder-motion";
 import styles from "./hermes-conversations.module.css";
 
@@ -143,6 +143,16 @@ export function useHermesConversations() {
       return next;
     });
   }, [listing, selected?.key]);
+  // Opening a chat (and new activity in the open one) moves the server read watermark, so the dot clears on every device.
+  const markedRead = useRef(new Map<string, number>());
+  const openRow = listing?.sessions.find((row) => row.key === selected?.key);
+  useEffect(() => {
+    // Unread rows, and Bot Chats never tracked before, start or move the watermark; read and untracked chats cost no request.
+    if (!openRow || openRow.kind !== "solo" || automation(openRow) || !(openRow.unread === true || (openRow.unread === undefined && isBotChat(openRow)))) return;
+    if (markedRead.current.get(openRow.key) === openRow.updatedAt) return;
+    markedRead.current.set(openRow.key, openRow.updatedAt);
+    void fetch(`/api/hermes/conversations/${encodeURIComponent(openRow.key)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ read: true }) }).catch(() => markedRead.current.delete(openRow.key));
+  }, [openRow?.key, openRow?.updatedAt, openRow?.unread]);
   const liveSessions = useMemo(() => listing ? applyLiveStatus(listing.sessions, live) : undefined, [listing, live]);
   useConversationNotifications(liveSessions, selected?.key);
   const select = (row: HermesConversation) => { if (!canViewConversation(row, account.current)) return; setSelected(row); setDialog(null); setError(null); };
@@ -222,10 +232,9 @@ export function useHermesConversations() {
   const openBot = async (profile: string) => {
     if (botOpening.current) return;
     const config = botConfig(profile);
-    if (config.mode === "single") {
-      const main = mainSession(listing?.sessions ?? [], profile, account.current);
-      if (main) { select(main); return; }
-    }
+    // Every bot with a canonical Bot Chat opens it; a single bot without one continues/creates its main chat.
+    const main = mainSession(listing?.sessions ?? [], profile, account.current);
+    if (main) { select(main); return; }
     botOpening.current = true;
     try {
       const row = await create([profile]);
@@ -266,7 +275,8 @@ export function chatStatus(row: HermesConversation, chats: Pick<HermesChatsContr
   if (awaiting || row.blocked) return "awaiting";
   if (streaming || row.working === true) return "running";
   if (background || row.background === true) return "background";
-  if (chats.selected?.key !== row.key && row.updatedAt > (chats.seen[row.key] ?? row.updatedAt)) return "done";
+  // The server watermark decides when the chat has one; browsers fall back to their own seen map.
+  if (chats.selected?.key !== row.key && (row.unread ?? row.updatedAt > (chats.seen[row.key] ?? row.updatedAt))) return "done";
   return "idle";
 }
 /** Work states that count as activity when they change. Reading a chat (done -> idle) is not activity. */
@@ -399,12 +409,12 @@ export function HermesConversationList({ chats, workingKeys, awaitingKeys, backg
     const BotPinIcon = botPinned ? PinOff : Pin;
     const status = main ? statusOf(main) : "idle";
     const selected = !!main && chats.selected?.key === main.key;
-    const single = config.mode === "single";
+    const single = config.mode === "single" || !!main;
     return <div key={profile} data-bot={profile} data-bot-mode={config.mode} data-status={status} data-selected={selected} className={`${styles.conversationRow} relative flex min-w-0 items-center rounded-lg ${status === "running" ? styles.running : ""}`}>
       <span className="flex h-11 w-11 shrink-0 items-center justify-center"><ProfileAvatar name={profile} className="h-6 w-6" working={status === "running"} /></span>
       <button type="button" aria-label={single ? `Open ${botName(profile)}` : `New chat with ${botName(profile)}`} title={single ? botName(profile) : `New chat with ${botName(profile)}`} disabled={chats.creating} onClick={() => { void chats.openBot(profile); onOpen?.(); }} aria-current={selected ? "true" : undefined} className="block min-h-11 min-w-0 flex-1 touch-manipulation rounded-md py-1.5 text-left focus-visible:outline focus-visible:outline-2">
         <span className="block truncate text-[12px] font-medium">{botName(profile)}</span>
-        {single && main && <span className="block truncate text-[9px] text-[var(--color-chat-sidebar-muted)]">{formatChatDate(main.updatedAt)}</span>}
+        {single && main && <span className="block truncate text-[9px] text-[var(--color-chat-sidebar-muted)]">{[formatChatDate(main.updatedAt), main.preview].filter(Boolean).join(" · ")}</span>}
       </button>
       <span className={`ml-1 flex w-3 shrink-0 justify-center ${main ? "" : "mr-3"}`}><StatusDot status={status} /></span>
       {main && <button type="button" aria-label={`${botPinned ? "Unpin" : "Pin"} ${botName(profile)}`} title={botPinned ? "Unpin bot" : "Pin bot"} aria-pressed={botPinned} onClick={() => togglePin(main.key)} className={`${styles.rowPin} flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-[var(--color-chat-sidebar-muted)] focus-visible:outline focus-visible:outline-2`}><BotPinIcon size={15} aria-hidden="true" /></button>}
