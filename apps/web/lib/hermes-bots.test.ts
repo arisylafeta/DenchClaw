@@ -34,7 +34,7 @@ describe("hermes bots", () => {
 	});
 
 	it("still treats the single-session bots as one main session", () => {
-		for (const profile of ["sorcerer", "dismantlercampaigns", "auctions", "recyclops"]) {
+		for (const profile of ["sorcerer", "dismantlercampaigns", "auctions", "recyclops", "usersuccess"]) {
 			expect(botConfig(profile).mode).toBe("single");
 			expect(startsFreshChat(profile)).toBe(false);
 		}

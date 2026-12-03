@@ -20,6 +20,7 @@ const BOTS: Record<string, BotConfig> = {
   // Both: a shared main chat on the Bots row, and fresh private chats from New chat (Ari, 30 Nov 2026).
   enricho: { mode: "single", scope: "shared", name: "Enricho", freshChats: true },
   recyclops: { mode: "single", scope: "personal", name: "Recycling Requests" },
+  usersuccess: { mode: "single", scope: "personal", name: "User Success" },
 };
 const MULTI: BotConfig = { mode: "multi", scope: "personal" };
 
