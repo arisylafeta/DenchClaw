@@ -22,9 +22,9 @@ def validate_links(row, links, auction_url=None):
             raise Refused('unapproved_destination_host')
         urls.add(url)
         keys.add(key)
-    # Folder-backed templates bind all copy into the approval digest, but only
-    # body CTAs are campaign-tracked, not the shared brand shell or signature.
-    scope = row.get('personalization', {}).get('template_link_scope')
+    # Folder-backed templates and signed plain bodies bind all copy into the approval digest, but only
+    # body CTAs are campaign-tracked, not the shared brand shell or the identity signature.
+    scope = row.get('personalization', {}).get('template_link_scope') or row.get('personalization', {}).get('body_link_scope')
     html_body = scope['html'] if scope else row['body_html']
     text_body = scope['text'] if scope else row['body_text']
     if scope:

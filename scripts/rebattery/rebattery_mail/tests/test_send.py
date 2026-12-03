@@ -1288,3 +1288,27 @@ def test_campaign_without_cc_is_unchanged(env):
     with connection(read_only=True) as db:
         _,rows=load(db,target)
     assert all(row['cc_emails']==[] for row in rows)
+
+
+@pytest.fixture
+def signature_with_link():
+    with connection() as db,db.cursor() as cur:
+        cur.execute("select signature_html,signature_text from mail_identity where key='alex'")
+        before=cur.fetchone()
+        cur.execute("""update mail_identity set signature_html='<p>Alex</p><a href="https://rebattery.io/"><img src="https://www.rebattery.io/logo.png"></a>',
+            signature_text='Alex\nrebattery.io' where key='alex'""")
+    yield
+    with connection() as db,db.cursor() as cur:
+        cur.execute("update mail_identity set signature_html=%s,signature_text=%s where key='alex'",before)
+
+
+def test_signed_plain_campaign_ignores_signature_links(env,signature_with_link):
+    target,_=frozen(env)
+    with connection(read_only=True) as db:
+        _,rows=load(db,target)
+    assert all('https://rebattery.io/' in row['body_html'] for row in rows)
+
+
+def test_signed_plain_campaign_still_requires_body_links_tracked(env,signature_with_link):
+    with pytest.raises(Refused,match='tracked_link_parity'):
+        frozen(env,body='See https://www.rebattery.io/marketplace')

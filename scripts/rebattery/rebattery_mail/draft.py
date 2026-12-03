@@ -104,6 +104,9 @@ def prepare(db, identity_key, recipients, purpose='personal', template=None, var
                               'identity_snapshot':{key:author.get(key) for key in _SNAPSHOT_KEYS}},'links':[]}
     if reply_to:
         row['personalization']['reply_to'] = reply_to
+    if campaign and signs:
+        # The identity signature carries its own links (logo, website); campaign CTA tracking covers the body only.
+        row['personalization']['body_link_scope'] = {'html': rendered['html'], 'text': rendered['text']}
     if generated is not None:
         row['personalization']['oneoff'] = {'warnings': generated['warnings'], 'variables_used': generated['variables_used']}
     if template and 'source_body_html' in (tpl.get('meta') or {}):
