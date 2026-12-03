@@ -25,8 +25,9 @@ export async function api<T>(url: string, init?: { method?: string; body?: unkno
 
 /** Plain words for why a send didn't go out. */
 export function failureText(failure: { reason: string; detail?: unknown } | null, state: string): string {
-  const detail = (failure?.detail ?? {}) as { cause?: string; rule?: string; refused?: string };
+  const detail = (failure?.detail ?? {}) as { cause?: string; rule?: string; refused?: string; message?: string };
   const reason = detail.cause ?? detail.refused ?? failure?.reason ?? state;
+  if (reason.startsWith("recipient_") && detail.message && detail.message !== reason) return detail.message;
   const words: Record<string, string> = {
     thread_has_reply: "they replied since this was drafted. Read their reply first.",
     gmail_auth_unavailable: "Gmail login check failed. Try again in a minute.",

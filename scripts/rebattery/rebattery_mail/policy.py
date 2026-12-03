@@ -107,28 +107,79 @@ def verification_note(evidence):
     return None
 
 
-def recipient(db, email, verification, suppressions=None, campaign=True):
+def _newsletter_unsubscribe(reason, origin):
+    """A recipient's own click on a newsletter unsubscribe link. Bounces, complaints and manual exclusions are not."""
+    return reason == 'ManualSuppression' and origin == 'Recipient'
+
+
+def _on(when):
+    try:
+        return ' on %s' % when.strftime('%-d %b') if hasattr(when, 'strftime') else (' on %s' % when if when else '')
+    except (ValueError, AttributeError):
+        return ''
+
+
+def _blocks_newsletters_only(rule, email, when, **detail):
+    return Refused(rule, why='Unsubscribed from newsletters%s: replies are allowed, newsletters are not.' % _on(when), email=email, scope='newsletters', **detail)
+
+
+def recipient(db, email, verification, suppressions=None, campaign=True, purpose=None):
+    """Refuse a recipient who may not be mailed for this purpose.
+
+    A newsletter unsubscribe (the recipient's own click, Postmark ManualSuppression/Recipient) blocks only
+    marketing sends (REB-748). Bounces, spam complaints, manual exclusions, the person's own stop request and
+    any unknown purpose block everything. purpose=None is the strict, everything-blocked reading.
+    """
     email = email.strip().lower()
-    if email in (suppressions or {}):
-        raise Refused('recipient_suppressed', email=email)
+    # A many-recipient campaign is never a one-to-one reply: it keeps every block.
+    newsletter_only = purpose in ('personal', 'transactional') and not campaign
+    item = (suppressions or {}).get(email)
+    if item:
+        if newsletter_only and _newsletter_unsubscribe(item.get('SuppressionReason'), item.get('Origin')):
+            pass
+        else:
+            raise Refused('recipient_suppressed', why='The recipient is on the do-not-email list (%s).' % (item.get('SuppressionReason') or 'suppressed'), email=email, scope='all')
     from .suppression import is_suppressed
     address_suppression = is_suppressed(db,email)
     if address_suppression:
-        raise Refused('recipient_suppressed',email=email,evidence=address_suppression)
+        detail = address_suppression.get('detail') or {}
+        if newsletter_only and _newsletter_unsubscribe(address_suppression['reason'], detail.get('Origin')):
+            pass
+        elif _newsletter_unsubscribe(address_suppression['reason'], detail.get('Origin')):
+            raise _blocks_newsletters_only('recipient_suppressed', email, address_suppression.get('since'), evidence=address_suppression)
+        else:
+            raise Refused('recipient_suppressed', why='The recipient is on the do-not-email list (%s).' % address_suppression['reason'], email=email, scope='all', evidence=address_suppression)
     with dict_cursor(db) as cur:
         cur.execute("""select p.id,p.email_opted_out,
-            exists(select 1 from crm_subscriptions s where s.person_id=p.id and s.status='Opted out') as opted_out
+            exists(select 1 from crm_subscriptions s where s.person_id=p.id and s.status='Opted out') as opted_out,
+            (select min(s.since) from crm_subscriptions s where s.person_id=p.id and s.status='Opted out'
+               and s.how like 'Postmark stream=broadcast; reason=ManualSuppression; origin=Recipient%%') as unsubscribed_since,
+            exists(select 1 from crm_subscriptions s where s.person_id=p.id and s.status='Opted out'
+               and s.how not like 'Postmark stream=broadcast; reason=ManualSuppression; origin=Recipient%%') as hard_opted_out
             from crm_people p where lower(trim(p.email))=%s""", (email,))
         people = cur.fetchall()
-        if any(p['email_opted_out'] or p['opted_out'] for p in people):
-            raise Refused('recipient_opted_out', email=email)
-        cur.execute("""select e.type from mail_event e join mail_message m on m.id=e.message_id
+        if any(p['email_opted_out'] for p in people):
+            raise Refused('recipient_opted_out', why='The person asked not to be emailed.', email=email, scope='all')
+        if any(p['hard_opted_out'] for p in people):
+            raise Refused('recipient_opted_out', why='The person opted out of all email.', email=email, scope='all')
+        if any(p['opted_out'] for p in people):
+            if not newsletter_only:
+                since = min((p['unsubscribed_since'] for p in people if p['unsubscribed_since']), default=None)
+                raise _blocks_newsletters_only('recipient_opted_out', email, since)
+        cur.execute("""select e.type,e.detail->>'SuppressionReason' as reason,e.detail->>'Origin' as origin,e.occurred_at
+            from mail_event e join mail_message m on m.id=e.message_id
             where %s=any(m.to_emails) and e.type in ('bounced','suppressed','unsubscribed')
-            union select 'bounced' from mail_message where %s=any(to_emails) and bounced_at is not null""", (email,email))
-        events = {r['type'] for r in cur.fetchall()}
+            union select 'bounced',null,null,bounced_at from mail_message where %s=any(to_emails) and bounced_at is not null""", (email,email))
+        events = cur.fetchall()
     for event, rule in [('bounced','recipient_bounced'),('suppressed','recipient_suppressed'),('unsubscribed','recipient_opted_out')]:
-        if event in events:
-            raise Refused(rule, email=email)
+        for row in (r for r in events if r['type'] == event):
+            # unsubscribed events are always the recipient's newsletter click; a suppressed event is one only for ManualSuppression/Recipient.
+            soft = event == 'unsubscribed' or (event == 'suppressed' and _newsletter_unsubscribe(row['reason'], row['origin']))
+            if soft and newsletter_only:
+                continue
+            if soft:
+                raise _blocks_newsletters_only(rule, email, row['occurred_at'])
+            raise Refused(rule, why='The address %s.' % {'recipient_bounced':'bounced','recipient_suppressed':'is on the do-not-email list'}.get(rule,'opted out'), email=email, scope='all')
     evidence = verification.get(email, {}) if isinstance(verification, dict) else {}
     if isinstance(evidence, str):
         evidence = {'status': evidence}

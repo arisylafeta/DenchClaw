@@ -176,7 +176,7 @@ def create(args):
         exclusions = []
         for email in [*row['to_emails'],*row['cc_emails']]:
             try:
-                policy.recipient(db,email,row['personalization']['verification'],campaign=bool(row.get('campaign_id')))
+                policy.recipient(db,email,row['personalization']['verification'],campaign=bool(row.get('campaign_id')),purpose=row.get('purpose'))
             except Refused as exc:
                 exclusions.append(exc.payload())
         if args.apply:
@@ -193,7 +193,7 @@ def preview(args):
             policy.content(row)
             for email in row['to_emails']:
                 try:
-                    policy.recipient(db,email,row['personalization'].get('verification',{}),campaign=bool(row.get('campaign_id')))
+                    policy.recipient(db,email,row['personalization'].get('verification',{}),campaign=bool(row.get('campaign_id')),purpose=row.get('purpose'))
                 except Refused as exc:
                     exclusions.append(exc.payload())
     return {'subject_id':args.target,'messages':rows,'recipients':[e for r in rows for e in r['to_emails']], 'signature':{'text':author['signature_text'],'html':author['signature_html']},'exclusions':exclusions,'sha256':digest(rows),'dry_run':True}
@@ -305,7 +305,7 @@ def edit(args):
                 if not new_to:
                     raise Refused('recipient_unverified', 'A draft needs at least one To address')
                 for email in new_to:
-                    policy.recipient(db, email, {}, None, campaign=False)
+                    policy.recipient(db, email, {}, None, campaign=False, purpose=row.get('purpose'))
                 row['to_emails'], row['recipient_email'] = new_to, new_to[0]
             for key in ('cc', 'bcc'):
                 if key in changes:
@@ -315,7 +315,7 @@ def edit(args):
             if (row['cc_emails'] or row['bcc_emails']) and row['transport'] != 'gmail' and ('cc' in changes or 'bcc' in changes):
                 raise Refused('cc_requires_gmail')
             for email in [e for k in ('cc', 'bcc') if k in changes for e in row[k + '_emails']]:
-                policy.recipient(db, email, {}, None, campaign=False)
+                policy.recipient(db, email, {}, None, campaign=False, purpose=row.get('purpose'))
             cur.execute('update mail_message set identity_key=%s,from_email=%s,personalization=%s,purpose=%s,subject=%s,body_text=%s,body_html=%s,to_emails=%s,recipient_email=%s,cc_emails=%s,bcc_emails=%s,updated_at=now() where id=%s',
                         (row['identity_key'], row['from_email'], json.dumps(row['personalization']), row['purpose'], row['subject'], row['body_text'], row['body_html'], row['to_emails'], row['recipient_email'], row['cc_emails'], row['bcc_emails'], args.target))
     with connection(read_only=True) as db:

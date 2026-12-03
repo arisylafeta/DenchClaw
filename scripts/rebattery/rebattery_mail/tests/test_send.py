@@ -1312,3 +1312,115 @@ def test_signed_plain_campaign_ignores_signature_links(env,signature_with_link):
 def test_signed_plain_campaign_still_requires_body_links_tracked(env,signature_with_link):
     with pytest.raises(Refused,match='tracked_link_parity'):
         frozen(env,body='See https://www.rebattery.io/marketplace')
+
+
+# REB-748: a newsletter unsubscribe blocks newsletters only (City Lion pattern).
+UNSUB_HOW='Postmark stream=broadcast; reason=ManualSuppression; origin=Recipient'
+
+
+def _unsubscribe(env,email,reason='ManualSuppression',how=UNSUB_HOW,event=True):
+    detail={'SuppressionReason':reason,'Origin':'Recipient','MessageStream':'broadcast'}
+    with connection() as db,db.cursor() as cur:
+        cur.execute("insert into mail_suppression(email,reason,source,stream,since,detail) values (%s,%s,'postmark','broadcast','2026-10-28',%s::jsonb) on conflict(email) do update set reason=excluded.reason,detail=excluded.detail",(email,reason,json.dumps(detail)))
+        cur.execute("insert into crm_subscriptions(person_id,list,status,since,how) values (%s,'Supply update','Opted out','2026-10-29',%s)",(env+'0',how))
+        if event:
+            for kind in ('suppressed','unsubscribed'):
+                cur.execute("insert into mail_event(message_id,type,source,occurred_at,detail) values (%s,%s,'postmark','2026-10-29',%s::jsonb)",(env+'message',kind,json.dumps(detail)))
+
+
+@pytest.fixture
+def unsub(env):
+    row=one(env);email=row['recipient_email']
+    _unsubscribe(env,email)
+    yield env,email
+    with connection() as db,db.cursor() as cur:
+        cur.execute('delete from mail_event where message_id=%s',(env+'message',))
+        cur.execute('delete from mail_suppression where email=%s',(email,))
+        cur.execute('delete from crm_subscriptions where person_id like %s',(env+'%',))
+
+
+def test_unsubscribe_blocks_marketing_allows_personal_and_still_blocks_after(unsub):
+    env,email=unsub
+    with connection(read_only=True) as db:
+        policy.recipient(db,email,{},None,campaign=False,purpose='personal')
+        policy.recipient(db,email,{},None,campaign=False,purpose='transactional')
+        for purpose in ('marketing',None):
+            with pytest.raises(Refused) as refusal:
+                policy.recipient(db,email,{email:{'status':'valid'}},None,purpose=purpose,campaign=purpose=='marketing')
+            assert refusal.value.detail['scope']=='newsletters' or purpose is None
+        with pytest.raises(Refused) as refusal:
+            policy.recipient(db,email,{email:{'status':'valid'}},None,purpose='marketing')
+        assert refusal.value.detail['why']=='Unsubscribed from newsletters on 28 Oct: replies are allowed, newsletters are not.'
+        policy.recipient(db,email,{},None,campaign=False,purpose='personal')  # still allowed, and still blocked for marketing above
+
+
+def test_unsubscribe_subscription_alone_scopes_marketing(unsub):
+    env,email=unsub
+    with connection() as db,db.cursor() as cur:
+        cur.execute('delete from mail_event where message_id=%s',(env+'message',))
+        cur.execute('delete from mail_suppression where email=%s',(email,))
+    with connection(read_only=True) as db:
+        policy.recipient(db,email,{},None,campaign=False,purpose='personal')
+        with pytest.raises(Refused) as refusal:
+            policy.recipient(db,email,{email:{'status':'valid'}},None,purpose='marketing')
+        assert refusal.value.detail['why'].startswith('Unsubscribed from newsletters on 29 Oct')
+
+
+def test_personal_campaign_keeps_every_block(unsub):
+    env,email=unsub
+    with connection(read_only=True) as db:
+        with pytest.raises(Refused):
+            policy.recipient(db,email,{email:{'status':'valid'}},None,campaign=True,purpose='personal')
+
+
+@pytest.mark.parametrize('kind',['HardBounce','SpamComplaint'])
+def test_hard_suppression_still_blocks_personal(env,kind):
+    row=one(env);email=row['recipient_email']
+    _unsubscribe(env,email,reason=kind,how='Postmark stream=broadcast; reason=%s; origin=Recipient'%kind)
+    try:
+        with connection(read_only=True) as db:
+            with pytest.raises(Refused) as refusal:
+                policy.recipient(db,email,{},None,campaign=False,purpose='personal')
+            assert refusal.value.detail['scope']=='all'
+    finally:
+        with connection() as db,db.cursor() as cur:
+            cur.execute('delete from mail_event where message_id=%s',(env+'message',))
+            cur.execute('delete from mail_suppression where email=%s',(email,))
+            cur.execute('delete from crm_subscriptions where person_id like %s',(env+'%',))
+
+
+@pytest.mark.parametrize('how',['Replied stop (Ari)','Ari, 28 Oct 2026'])
+def test_manual_or_replied_opt_out_still_blocks_personal(env,how):
+    row=one(env);email=row['recipient_email']
+    with connection() as db,db.cursor() as cur:
+        cur.execute("insert into crm_subscriptions(person_id,list,status,since,how) values (%s,'Supply update','Opted out','2026-10-29',%s)",(env+'0',how))
+    try:
+        with connection(read_only=True) as db:
+            with pytest.raises(Refused,match='recipient_opted_out'):
+                policy.recipient(db,email,{},None,campaign=False,purpose='personal')
+    finally:
+        with connection() as db,db.cursor() as cur:
+            cur.execute('delete from crm_subscriptions where person_id like %s',(env+'%',))
+
+
+def test_person_stop_and_bounce_block_personal(env):
+    row=one(env);email=row['recipient_email']
+    with connection() as db,db.cursor() as cur:
+        cur.execute('update crm_people set email_opted_out=true where id=%s',(env+'0',))
+    with connection(read_only=True) as db:
+        with pytest.raises(Refused,match='recipient_opted_out'):
+            policy.recipient(db,email,{},None,campaign=False,purpose='personal')
+    with connection() as db,db.cursor() as cur:
+        cur.execute('update crm_people set email_opted_out=false where id=%s',(env+'0',))
+        cur.execute("insert into mail_event(message_id,type,source,occurred_at) values (%s,'bounced','cli',now())",(row['id'],))
+    with connection(read_only=True) as db:
+        with pytest.raises(Refused,match='recipient_bounced'):
+            policy.recipient(db,email,{},None,campaign=False,purpose='personal')
+
+
+def test_personal_send_does_not_resubscribe(unsub):
+    env,email=unsub
+    with connection(read_only=True) as db,db.cursor() as cur:
+        policy.recipient(db,email,{},None,campaign=False,purpose='personal')
+        cur.execute("select status from crm_subscriptions where person_id=%s",(env+'0',))
+        assert cur.fetchall()==[('Opted out',)]

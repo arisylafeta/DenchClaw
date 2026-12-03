@@ -175,7 +175,7 @@ def preflight(message, driver):
                 if not person or person[0] != message['recipient_email']:
                     raise Refused('approval_stale','Frozen recipient address no longer matches the CRM person')
         for email in [*message['to_emails'],*(message.get('cc_emails') or [])]:
-            policy.recipient(db,email,message['personalization'].get('verification',{}),suppressions,campaign=bool(message.get('campaign_id')))
+            policy.recipient(db,email,message['personalization'].get('verification',{}),suppressions,campaign=bool(message.get('campaign_id')),purpose=message.get('purpose'))
         replied = policy.thread_reply(db,message)
     if replied:
         pause_for_reply(message)
@@ -205,7 +205,7 @@ def send_claimed(message,driver,authorise):
         author = preflight(message,driver)
         authorise()  # Expiry/revocation/content gates are checked after all provider reads.
     except Exception as exc:
-        mark_failure(message['id'],'failed',reason='preflight_error',detail={'cause':getattr(exc,'rule',type(exc).__name__)})
+        mark_failure(message['id'],'failed',reason='preflight_error',detail={'cause':getattr(exc,'rule',type(exc).__name__),**({'message':exc.detail.get('why') or str(exc)} if str(getattr(exc,'rule','')).startswith('recipient_') else {})})
         raise
     try:
         receipt = driver.send(author,message)

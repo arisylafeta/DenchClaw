@@ -121,12 +121,12 @@ def freeze(args, driver=None):
         cc = config.get('cc') or []
         # A CC goes on every delivery, so a CC that may not be mailed refuses the whole freeze, not one recipient.
         for email in cc:
-            policy.recipient(db,email,config['verification'],suppressions)
+            policy.recipient(db,email,config['verification'],suppressions,purpose=config['purpose'])
         rows, exclusions,seen = [],[],set()
         for person in cohort(db,config):
             email = (person['email'] or '').strip().lower()
             try:
-                policy.recipient(db,email,config['verification'],suppressions)
+                policy.recipient(db,email,config['verification'],suppressions,purpose=config['purpose'])
             except Refused as exc:
                 exclusions.append({'person_id':person['id'],**exc.payload()})
                 continue
