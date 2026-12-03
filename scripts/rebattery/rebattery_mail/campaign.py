@@ -91,12 +91,15 @@ def create(args):
     config['links'] = json.loads(args.links)
     config['personalization'] = json.loads(args.personalization)
     config['person_ids'] = args.person_ids.split(',') if args.person_ids else None
+    config['cc'] = sorted({e.strip().lower() for e in (getattr(args,'cc',None) or '').split(',') if e.strip()})
     if any(column not in ('first_name','last_name','opening') or not re.fullmatch('[a-z][a-z0-9_]*',key) for key,column in config['personalization'].items()):
         raise Refused('invalid_personalization')
     with connection(read_only=not args.apply) as db:
         author, transport = policy.identity(db,args.identity,args.purpose,args.transport)
         campaign_policy(config,author)
         reply_to_override(db,config.get('reply_to'),author)  # refuse a bad --reply-to now, not at freeze
+        if config['cc'] and transport != 'gmail':
+            raise Refused('cc_requires_gmail')
         if args.apply:
             with db.cursor() as cur:
                 cur.execute("""insert into campaigns(id,campaign_name,purpose,identity_key,template_name,mail_state,notes,type)
@@ -115,6 +118,10 @@ def freeze(args, driver=None):
         campaign_policy(config,author)
         driver = driver or resolve_driver(author,transport)
         suppressions = driver.preflight(author,{'purpose':config['purpose']})
+        cc = config.get('cc') or []
+        # A CC goes on every delivery, so a CC that may not be mailed refuses the whole freeze, not one recipient.
+        for email in cc:
+            policy.recipient(db,email,config['verification'],suppressions)
         rows, exclusions,seen = [],[],set()
         for person in cohort(db,config):
             email = (person['email'] or '').strip().lower()
@@ -131,7 +138,7 @@ def freeze(args, driver=None):
                 if person[column] is None or not str(person[column]).strip():
                     raise Refused('missing_variable',variable=key,person_id=person['id'])
                 variables[key] = person[column]
-            row,_ = prepare(db,config['identity'],[email],config['purpose'],config['template'],variables,config['subject'],config['body'],config['html'],campaign=args.target,verification=config['verification'],transport=transport,message_id=hashlib.sha256((args.target+'\0'+person['id']).encode()).hexdigest()[:32],reply_to=config.get('reply_to'))
+            row,_ = prepare(db,config['identity'],[email],config['purpose'],config['template'],variables,config['subject'],config['body'],config['html'],campaign=args.target,verification=config['verification'],transport=transport,message_id=hashlib.sha256((args.target+'\0'+person['id']).encode()).hexdigest()[:32],reply_to=config.get('reply_to'),cc=cc)
             row.update(person_id=person['id'],company_id=person['company_id'],state='frozen',listing_id=config.get('listing_id'),auction_url=config.get('auction_url'))
             row['personalization']['campaign_cap'] = config.get('pilot_cap')
             validate_links(row,config['links'],config.get('auction_url'))
@@ -160,6 +167,7 @@ def register(subparsers):
     parser.add_argument('--pilot-cap',type=int,help='Optional frozen ceiling for each explicitly approved launch')
     parser.add_argument('--links',default='[]')
     parser.add_argument('--personalization',default='{}')
+    parser.add_argument('--cc',help='Comma-separated CC addresses added to every delivery (gmail transport only; each needs verification evidence)')
     parser.add_argument('--listing-id')
     parser.add_argument('--auction-url')
     parser.add_argument('--type',default='intro')

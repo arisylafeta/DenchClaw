@@ -1257,3 +1257,34 @@ def test_refresh_replies_finds_the_mailbox_of_a_tagged_reply_to(env):
     assert calls==[tagged]
     with pytest.raises(Refused):
         send.refresh_replies(message,{**author,'reply_to':'nobody+x@rebattery.io'},Hook())
+
+
+def test_campaign_cc_goes_on_every_delivery_and_binds_the_digest(env):
+    cc=env+'cc@example.test'
+    verification={env+str(i)+'@example.test':{'status':'valid'} for i in range(3)}
+    verification[cc]={'status':'valid'}
+    target,sha=frozen(env,cc=cc.upper()+', ',verification=json.dumps(verification))
+    with connection(read_only=True) as db:
+        _,rows=load(db,target)
+    assert len(rows)==3
+    assert all(row['cc_emails']==[cc] for row in rows)
+    assert all(row['to_emails']!=[cc] for row in rows)
+    assert digest(rows)==sha
+    assert digest([{**row,'cc_emails':[]} for row in rows])!=sha
+
+
+def test_campaign_cc_without_verification_refuses_the_freeze(env):
+    args=NS(identity='alex',purpose='personal',transport=None,template=None,vars='{}',subject='Hello',body='Synthetic',html='',verification=json.dumps({env+str(i)+'@example.test':{'status':'valid'} for i in range(3)}),id=env+'campaign',name='Synthetic',person_ids=','.join(env+str(i) for i in range(3)),cohort_sql=None,links='[]',personalization='{}',listing_id=None,auction_url=None,type='correspondence',cc=env+'cc@example.test',apply=True)
+    campaign.create(args)
+    with pytest.raises(Refused,match='recipient_unverified'):
+        campaign.freeze(NS(target=args.id,apply=True),Fake())
+    with connection(read_only=True) as db,db.cursor() as cur:
+        cur.execute('select count(*) from mail_message where campaign_id=%s',(args.id,))
+        assert cur.fetchone()[0]==0
+
+
+def test_campaign_without_cc_is_unchanged(env):
+    target,_=frozen(env)
+    with connection(read_only=True) as db:
+        _,rows=load(db,target)
+    assert all(row['cc_emails']==[] for row in rows)
