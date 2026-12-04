@@ -92,3 +92,27 @@ def test_recipient_vars_parse_and_reject(tmp_path):
     assert campaign.load_recipient_vars(None) == {}
     with pytest.raises(Refused):
         campaign.load_recipient_vars('{"a@x.com":{"Bad-Key":"x"}}')
+
+
+def test_postmark_read_retries_slow_calls(monkeypatch):
+    import pytest
+    from rebattery_mail import drivers, sync
+    from rebattery_mail.core import ProviderError
+    calls = []
+
+    def flaky(path, method='GET', payload=None, timeout=20):
+        calls.append(timeout)
+        if len(calls) < 3:
+            raise TimeoutError('slow')
+        return {'ok': True}
+    monkeypatch.setattr(drivers, 'postmark', flaky)
+    client = sync.PostmarkClient()
+    monkeypatch.setattr(client, 'sleep', lambda s: None)
+    assert client.request('/x') == {'ok': True}
+    assert len(calls) == 3 and calls[0] == 45
+
+    def dead(*a, **k):
+        raise TimeoutError('slow')
+    monkeypatch.setattr(drivers, 'postmark', dead)
+    with pytest.raises(ProviderError):
+        client.request('/x')

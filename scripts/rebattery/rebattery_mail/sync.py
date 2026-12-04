@@ -23,13 +23,34 @@ def postmark_rfc_identity(details):
     return next(iter(tokens)) if len(tokens)==1 else None
 
 
+RETRIES = 4
+RETRY_STATUS = (429, 500, 502, 503, 504)
+
+
 class PostmarkClient:
+    """Reads for sync only. Postmark's per-message lookup has latency spikes (a few percent take 3 to 20+ seconds),
+    so every read gets a longer timeout and a few retries; one slow call must not fail a whole sync."""
+    timeout = 45
+    sleep = staticmethod(__import__('time').sleep)
+
     def request(self, path, method='GET', payload=None):
         from .drivers import postmark
-        try:
-            return postmark(path,method,payload)
-        except (URLError, OSError, TimeoutError, ValueError) as exc:
-            raise ProviderError('postmark_read_failed', provider='postmark', cause=type(exc).__name__) from exc
+        from urllib.error import HTTPError
+        last = None
+        for attempt in range(RETRIES):
+            try:
+                return postmark(path,method,payload,timeout=self.timeout) if method == 'GET' else postmark(path,method,payload)
+            except HTTPError as exc:
+                last = exc
+                if exc.code not in RETRY_STATUS or method != 'GET':
+                    break
+            except (URLError, OSError, TimeoutError, ValueError) as exc:
+                last = exc
+                if method != 'GET':
+                    break
+            if attempt < RETRIES - 1:
+                self.sleep(1.5 * (attempt + 1))
+        raise ProviderError('postmark_read_failed', provider='postmark', cause=type(last).__name__) from last
 
     def details(self, message_id):
         path = '/messages/outbound/'+quote(message_id,safe='')
@@ -75,8 +96,23 @@ def sync_postmark(db, campaign=None, since=None, apply=False, client=None, accou
     receipts, suppression_results = [],[]
     # Collect all provider reads before any writes, so a partial fetch cannot masquerade as a complete sync.
     payloads = []
-    for message in messages:
-        details = client.details(message['provider_message_id'])
+    unread = []
+
+    def read(message):
+        try:
+            return message, client.details(message['provider_message_id']), None
+        except ProviderError as exc:
+            return message, None, exc
+    if len(messages) > 1 and getattr(client, 'parallel', True):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            reads = list(pool.map(read, messages))
+    else:
+        reads = [read(m) for m in messages]
+    for message, details, error in reads:
+        if error is not None:
+            unread.append(message['provider_message_id'])
+            continue
         for event in details.get('MessageEvents',[]):
             from .ingest import TYPES
             if since and event.get('ReceivedAt'):
@@ -87,6 +123,9 @@ def sync_postmark(db, campaign=None, since=None, apply=False, client=None, accou
             if event.get('Type') in TYPES:
                 payloads.append({**event,'MessageID':message['provider_message_id']})
         receipts.append({'message_id':message['id'],'provider_message_id':message['provider_message_id'],'rfc_message_id':postmark_rfc_identity(details),'event_count':len(details.get('MessageEvents',[]))})
+    # A few unreadable sends are reported and retried on the next run; a mostly failed read is still a failed sync.
+    if unread and (not receipts or len(unread) > max(5, len(messages) // 10)):
+        raise ProviderError('postmark_read_failed', provider='postmark', cause='too_many_unread', unread=len(unread))
     dumps = {stream:client.suppressions(stream) for stream in streams}
     for stream,dump in dumps.items():
         suppression_results.extend(sync_suppressions(stream,dump,apply,db=db))
@@ -100,7 +139,7 @@ def sync_postmark(db, campaign=None, since=None, apply=False, client=None, accou
                 cur.execute('update mail_message set rfc_message_id=coalesce(rfc_message_id,%s),last_synced_at=now() where id=%s',(receipt['rfc_message_id'],receipt['message_id']))
     results = [ingest_postmark_event(db,payload,apply=apply) for payload in payloads]
     inserted_events = len({event_id for result in results for event_id in result.get('event_ids',[])})
-    return {'dry_run':not apply,'receipts':receipts,'suppressions':suppression_results,'event_count':len(payloads),'inserted_events':inserted_events}
+    return {'dry_run':not apply,'receipts':receipts,'suppressions':suppression_results,'event_count':len(payloads),'inserted_events':inserted_events,'unread':unread}
 
 
 def sync_health(db, postmark_max_age_hours=1, gmail_max_age_hours=6):

@@ -55,7 +55,7 @@ def hermes_secret(name):
     return None
 
 
-def postmark(path, method='GET', payload=None):
+def postmark(path, method='GET', payload=None, timeout=20):
     if method != 'GET':
         live_gate()
     token = os.environ.get('POSTMARK_SERVER_TOKEN')
@@ -66,7 +66,7 @@ def postmark(path, method='GET', payload=None):
     request = urllib.request.Request('https://api.postmarkapp.com' + path,
         data=json.dumps(payload).encode() if payload is not None else None, method=method,
         headers={'X-Postmark-Server-Token': token, 'Accept': 'application/json', 'Content-Type': 'application/json'})
-    with urllib.request.urlopen(request, timeout=20) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.load(response)
 
 
