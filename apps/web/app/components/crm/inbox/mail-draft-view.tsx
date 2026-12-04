@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Check, Copy, FileText, Pencil, Send, Trash2 } from "lucide-react";
 import type { MailDraft } from "@/lib/mail-types";
+import { startVisiblePoll } from "@/lib/visible-poll";
 import { Loading } from "../../ui/shimmer";
 import { MessageBody } from "./message-body";
 import { DraftAttachments, attachmentIssues } from "./draft-attachments";
@@ -11,38 +12,59 @@ import { confirmDeleteDraft, deleteDraft } from "./mail-drafts-view";
 type Load = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; draft: MailDraft };
 
 const POLL_MS = 10_000;
+const SETTLED_POLL_MS = 5 * 60_000;
+const LOADING: Load = { status: "loading" };
 
-/** Loads a draft and keeps it fresh: agents edit saved drafts in place, so refetch on focus and every 10s while visible. */
+/**
+ * One shared poll per draft id. A long chat can show the same draft in many cards (and the panel);
+ * each used to run its own interval and request. Now every subscriber reads one store entry, the
+ * entry polls only while the tab is visible, slows right down once the draft is sent, and is
+ * dropped when the last card unmounts.
+ */
+type Entry = { load: Load; listeners: Set<() => void>; stop: () => void };
+const entries = new Map<string, Entry>();
+
+async function fetchDraft(id: string): Promise<Load> {
+  try {
+    const res = await fetch(`/api/mail/drafts/${encodeURIComponent(id)}`);
+    if (res.status === 404) {return { status: "error", message: "This draft was not found." };}
+    if (!res.ok) {return { status: "error", message: "Could not load this draft." };}
+    return { status: "ready", draft: (await res.json()) as MailDraft };
+  } catch {
+    return { status: "error", message: "Could not load this draft." };
+  }
+}
+
+function subscribeDraft(id: string, listener: () => void): () => void {
+  let entry = entries.get(id);
+  if (!entry) {
+    const created: Entry = { load: LOADING, listeners: new Set(), stop: () => {} };
+    created.stop = startVisiblePoll(async () => {
+      const load = await fetchDraft(id);
+      if (entries.get(id) !== created) {return;}
+      const prev = created.load;
+      // Keep the last good draft on a transient failure, and skip no-op updates.
+      if (load.status === "error" && prev.status === "ready") {return;}
+      if (load.status === "ready" && prev.status === "ready" && prev.draft.updated_at === load.draft.updated_at && prev.draft.state === load.draft.state) {return;}
+      created.load = load;
+      created.listeners.forEach((l) => l());
+    }, { everyMs: POLL_MS, idle: () => created.load.status === "ready" && SENT_STATES.has(created.load.draft.state), idleEveryMs: SETTLED_POLL_MS });
+    entries.set(id, created);
+    entry = created;
+  }
+  entry.listeners.add(listener);
+  const mine = entry;
+  return () => {
+    mine.listeners.delete(listener);
+    if (mine.listeners.size === 0) { mine.stop(); if (entries.get(id) === mine) {entries.delete(id);} }
+  };
+}
+
+/** Loads a draft and keeps it fresh: agents edit saved drafts in place, so it refetches while the tab is visible. */
 export function useMailDraft(id: string): Load {
-  const [state, setState] = useState<{ id: string; load: Load } | null>(null);
-  useEffect(() => {
-    let live = true;
-    const fetchDraft = async () => {
-      let load: Load;
-      try {
-        const res = await fetch(`/api/mail/drafts/${encodeURIComponent(id)}`);
-        if (res.status === 404) {load = { status: "error", message: "This draft was not found." };}
-        else if (!res.ok) {load = { status: "error", message: "Could not load this draft." };}
-        else {load = { status: "ready", draft: (await res.json()) as MailDraft };}
-      } catch {
-        load = { status: "error", message: "Could not load this draft." };
-      }
-      if (!live) {return;}
-      setState((prev) => {
-        // Keep the last good draft on a transient failure, and skip no-op updates.
-        if (load.status === "error" && prev?.id === id && prev.load.status === "ready") {return prev;}
-        if (load.status === "ready" && prev?.id === id && prev.load.status === "ready" && prev.load.draft.updated_at === load.draft.updated_at && prev.load.draft.state === load.draft.state) {return prev;}
-        return { id, load };
-      });
-    };
-    void fetchDraft();
-    const tick = () => { if (document.visibilityState === "visible") {void fetchDraft();} };
-    const timer = setInterval(tick, POLL_MS);
-    document.addEventListener("visibilitychange", tick);
-    window.addEventListener("focus", tick);
-    return () => { live = false; clearInterval(timer); document.removeEventListener("visibilitychange", tick); window.removeEventListener("focus", tick); };
-  }, [id]);
-  return state?.id === id ? state.load : { status: "loading" };
+  const subscribe = useCallback((listener: () => void) => subscribeDraft(id, listener), [id]);
+  const snapshot = useCallback(() => entries.get(id)?.load ?? LOADING, [id]);
+  return useSyncExternalStore(subscribe, snapshot, () => LOADING);
 }
 
 /** Approval wording follows the CLI: DenchClaw reports it, only the CLI grants it. */

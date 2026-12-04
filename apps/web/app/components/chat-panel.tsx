@@ -1,5 +1,6 @@
 "use client";
 
+import { startVisiblePoll } from "@/lib/visible-poll";
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport, type UIMessage } from "ai";
 import { parseConversationAccess, parseConversationKey } from "@/lib/hermes-conversations";
@@ -1401,7 +1402,8 @@ export const ChatPanel = forwardRef<ChatPanelHandle, ChatPanelProps>(
 			});
 		}, [setMessages, updateGroupWork, groupKey]);
 		useEffect(() => {
-			if (!groupKey || accessRevoked || loadingSession || !currentSessionId) return;
+			// Only the visible tab polls its room; hidden tabs catch up from since_seq when shown.
+			if (!groupKey || accessRevoked || loadingSession || !currentSessionId || visible === false) return;
 			let alive = true;
 			const poll = async () => {
 				try {
@@ -1416,9 +1418,9 @@ export const ChatPanel = forwardRef<ChatPanelHandle, ChatPanelProps>(
 					if (alive) applyGroupDetail(data);
 				} catch { /* The next tick retries. */ }
 			};
-			const timer = setInterval(() => void poll(), 3000);
-			return () => { alive = false; clearInterval(timer); };
-		}, [groupKey, accessRevoked, loadingSession, currentSessionId, applyGroupDetail, purgeConversation]);
+			const stop = startVisiblePoll(poll, { everyMs: 3000 });
+			return () => { alive = false; stop(); };
+		}, [groupKey, accessRevoked, loadingSession, currentSessionId, visible, applyGroupDetail, purgeConversation]);
 
 		const isStreaming = nativeGateway ? nativeChat.active :
 			status === "streaming" ||
@@ -1460,7 +1462,7 @@ export const ChatPanel = forwardRef<ChatPanelHandle, ChatPanelProps>(
 				cancelled = true;
 				controller.abort();
 			};
-		}, [runtimeStatus, messages.length, currentSessionId]);
+		}, [runtimeStatus, currentSessionId]);
 
 		// The transcribe route uses ElevenLabs when configured, else the local Parakeet service.
 		const preferServerVoiceInput = true;
@@ -1988,7 +1990,7 @@ export const ChatPanel = forwardRef<ChatPanelHandle, ChatPanelProps>(
 		const [hasRunningSubagents, setHasRunningSubagents] = useState(false);
 
 		useEffect(() => {
-			if (!currentSessionId || !onSubagentSpawned) {return;}
+			if (!currentSessionId || !onSubagentSpawned || visible === false) {return;}
 			let cancelled = false;
 
 			const poll = async () => {
@@ -2021,10 +2023,9 @@ export const ChatPanel = forwardRef<ChatPanelHandle, ChatPanelProps>(
 				} catch { /* ignore */ }
 			};
 
-			void poll();
-			const id = setInterval(poll, 3_000);
-			return () => { cancelled = true; clearInterval(id); };
-		}, [currentSessionId, onSubagentSpawned]);
+			const stop = startVisiblePoll(poll, { everyMs: 3_000 });
+			return () => { cancelled = true; stop(); };
+		}, [currentSessionId, onSubagentSpawned, visible]);
 
 		// ── Post-stream side-effects (file-reload, session refresh) ──
 		// Message persistence is handled server-side by ActiveRunManager,

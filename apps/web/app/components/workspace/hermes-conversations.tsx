@@ -1,4 +1,5 @@
 "use client";
+import { startVisiblePoll } from "@/lib/visible-poll";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useConversationNotifications } from "@/lib/hermes-chat/use-conversation-notifications";
 import { closeHermesEventsClient } from "@/lib/hermes-chat/events-client";
@@ -125,11 +126,11 @@ export function useHermesConversations() {
   useEffect(() => {
     let running = false;
     const run = () => { if (running) return; running = true; void reload().finally(() => { running = false; }); };
-    run();
     // Working/blocked flags arrive live from the status stream; this slower pass refreshes titles, order, background and new chats.
-    const timer = setInterval(run, 30_000);
+    // It only runs while the tab is visible: the listing is large (hundreds of KB) and hidden tabs never need it.
+    const stopPoll = startVisiblePoll(run, { everyMs: 45_000 });
     const stopLive = subscribeLiveStatus({ onState: setLive, onSettled: run });
-    return () => { clearInterval(timer); stopLive(); };
+    return () => { stopPoll(); stopLive(); };
   }, [reload]);
 
   // Chats first seen are baselined as read; later activity in a chat you are not viewing shows as "done".

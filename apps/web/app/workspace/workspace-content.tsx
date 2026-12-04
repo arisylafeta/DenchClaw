@@ -1,5 +1,6 @@
 "use client";
 
+import { startVisiblePoll } from "@/lib/visible-poll";
 import { conversationTitle } from "@/lib/hermes-bots";
 import { Suspense, useEffect, useState, useCallback, useRef, useMemo, useReducer, type ReactNode } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
@@ -1318,9 +1319,7 @@ function WorkspacePageInner({ hermesChats }: { hermesChats: HermesChatsControlle
   }, []);
 
   useEffect(() => {
-    void fetchGatewaySessions();
-    const gwInterval = setInterval(fetchGatewaySessions, 10_000);
-    return () => { clearInterval(gwInterval); };
+    return startVisiblePoll(fetchGatewaySessions, { everyMs: 60_000 });
   }, [fetchGatewaySessions]);
 
   const handleWorkspaceChanged = useCallback(() => {
@@ -1421,6 +1420,7 @@ function WorkspacePageInner({ hermesChats }: { hermesChats: HermesChatsControlle
   // background activity across all open chats.
   useEffect(() => {
     let cancelled = false;
+    let busy = true;
     const poll = async () => {
       try {
         const res = await fetch("/api/chat/runs");
@@ -1428,6 +1428,7 @@ function WorkspacePageInner({ hermesChats }: { hermesChats: HermesChatsControlle
         const data = await res.json();
         const parentRuns: Array<{ sessionId: string; status: "running" | "waiting-for-subagents" | "completed" | "error" }> = data.parentRuns ?? [];
         const nextSubagents: SubagentSpawnInfo[] = data.subagents ?? [];
+        busy = parentRuns.length > 0 || nextSubagents.some((sa) => sa.status === "running");
         const ids = parentRuns
           .filter((run) => run.status === "running" || run.status === "waiting-for-subagents")
           .map((run) => run.sessionId);
@@ -1448,9 +1449,9 @@ function WorkspacePageInner({ hermesChats }: { hermesChats: HermesChatsControlle
         // ignore
       }
     };
-    void poll();
-    const id = setInterval(poll, 3_000);
-    return () => { cancelled = true; clearInterval(id); };
+    // Visible tabs only, never overlapping, and slower while no run is active.
+    const stop = startVisiblePoll(poll, { everyMs: 3_000, idle: () => !busy, idleEveryMs: 15_000 });
+    return () => { cancelled = true; stop(); };
   }, []);
 
   // Fetch cron jobs for sidebar
@@ -1465,9 +1466,7 @@ function WorkspacePageInner({ hermesChats }: { hermesChats: HermesChatsControlle
   }, []);
 
   useEffect(() => {
-    void fetchCronJobs();
-    const id = setInterval(fetchCronJobs, 30_000);
-    return () => clearInterval(id);
+    return startVisiblePoll(fetchCronJobs, { everyMs: 60_000 });
   }, [fetchCronJobs]);
 
   // Closing the entry-detail panel is mutually exclusive with opening any
