@@ -17,6 +17,7 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  */
+import { capResult } from './result-cap'
 import type { Notice } from './notice'
 import { eventNotice } from './event-notices'
 import { asRecord, stringValue, type ErrorSurface, type EventPayload, type GatewayEvent, type PersistedTurn, type Usage } from './events'
@@ -170,7 +171,7 @@ function upsertTool(s: ChatState, p: EventPayload, complete: boolean, ctx: Reduc
     name: p.name || old?.name || 'tool', context: context || old?.context,
     args: { ...old?.args, ...args }, startedAt: old?.startedAt ?? now,
     status: complete ? (toolError(p) || old?.error ? 'error' : 'done') : 'running',
-    ...(complete ? { completedAt: now, result: Object.hasOwn(p, 'result') ? p.result : old?.result ?? p.result_text } : {})
+    ...(complete ? { completedAt: now, result: capResult(Object.hasOwn(p, 'result') ? p.result : old?.result ?? p.result_text) } : {})
   }
   if (!complete) delete tool.completedAt
   for (const key of ['summary', 'message', 'preview', 'duration_s', 'inline_diff', 'error'] as const) {

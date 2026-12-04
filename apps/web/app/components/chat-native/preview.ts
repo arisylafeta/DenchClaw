@@ -40,9 +40,20 @@ function generic(value: unknown): ResultPreview | null {
   return lines(JSON.stringify(value, null, 2));
 }
 
+type PreviewInput = Pick<ToolSegment, "name" | "result" | "inline_diff" | "status" | "summary">;
+// Tool segments are replaced, never mutated, so the preview of one segment can be computed once.
+// Without this every re-render of a long transcript re-parsed and re-split every tool result.
+const previews = new WeakMap<object, ResultPreview | null>();
 /** A short, safe preview of what a tool returned. Never includes tool arguments. */
-export function buildPreview(tool: Pick<ToolSegment, "name" | "result" | "inline_diff" | "status" | "summary">): ResultPreview | null {
+export function buildPreview(tool: PreviewInput): ResultPreview | null {
   if (tool.status === "running") return null;
+  const cached = previews.get(tool);
+  if (cached !== undefined) return cached;
+  const built = computePreview(tool);
+  previews.set(tool, built);
+  return built;
+}
+function computePreview(tool: PreviewInput): ResultPreview | null {
   if (tool.inline_diff) return { kind: "diff", diff: tool.inline_diff };
   const value = normalizeResult(tool.result);
   const record = asRecord(value);

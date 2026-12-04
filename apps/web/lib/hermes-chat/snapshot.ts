@@ -1,4 +1,5 @@
 import { noticeForRow } from './notice'
+import { capResult } from './result-cap'
 import { asRecord, stringValue, type ErrorSurface, type EventPayload } from './events'
 import { initialState, toolError, type ChatMessage, type ChatState, type ReducerContext, type Segment } from './reducer'
 import { applyTodos } from './todos'
@@ -66,7 +67,7 @@ function rowMessage(row: SnapshotRow): SourcedMessage | null {
       const error = toolError(tool)
       segments.push({ type: 'tool', id, toolId: stringValue(tool.toolCallId) || id,
         name: stringValue(tool.toolName) || 'tool', args: asRecord(tool.args),
-        ...(Object.hasOwn(tool, 'result') ? { result: tool.result } : {}),
+        ...(Object.hasOwn(tool, 'result') ? { result: capResult(tool.result) } : {}),
         error, status: error ? 'error' : Object.hasOwn(tool, 'result') ? 'done' : 'running',
         startedAt: at, ...(Object.hasOwn(tool, 'result') ? { completedAt: at } : {}) })
     }
