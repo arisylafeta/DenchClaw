@@ -4,14 +4,14 @@ import { GOAL_CONTINUATION } from './goal'
  * Hermes writes system events (finished background subagents, watcher pings, resumes, steers, model switches)
  * as `user` rows. They are not the user's words and must not render as the user's bubble.
  */
-export type NoticeKind = 'delegation' | 'notification' | 'resume' | 'steer' | 'model' | 'process' | 'invite' | 'goal' | 'mail'
+export type NoticeKind = 'delegation' | 'notification' | 'resume' | 'steer' | 'model' | 'process' | 'invite' | 'goal' | 'mail' | 'system'
 export interface Notice { kind: NoticeKind; text: string; details?: string; tone?: 'error'; key?: string; pending?: boolean }
 
 const KINDS: Record<string, NoticeKind> = {
   async_delegation_complete: 'delegation', internal_notification: 'notification', auto_continue: 'resume', steer: 'steer', model_switch: 'model', background_process: 'process', process_complete: 'process',
 }
 const FALLBACK: Record<NoticeKind, string> = {
-  delegation: 'A background task finished', notification: 'Background update', resume: 'Hermes resumed an interrupted turn', steer: 'You steered the agent', model: 'Model changed', process: 'Background process update', invite: 'An agent was invited into this chat', goal: 'Continued toward the goal', mail: 'Received mail',
+  delegation: 'A background task finished', notification: 'Background update', resume: 'Hermes resumed an interrupted turn', steer: 'You steered the agent', model: 'Model changed', process: 'Background process update', invite: 'An agent was invited into this chat', goal: 'Continued toward the goal', mail: 'Received mail', system: 'System note',
 }
 /** Hermes wraps a mid-turn steer in an out-of-band marker; only the user's words matter. */
 const OOB_OPEN = /^\s*\[OUT-OF-BAND USER MESSAGE[^\]\n]*\]\s*/
@@ -25,6 +25,26 @@ export const PROCESS_TAIL = /\n+(?:\[?IMPORTANT: (\d+) background processes? com
 export const INVITE_HEAD = /^\[ROOM INVITE host=(\S+) session=(\S+) invitee=(\S+)\]\n/
 /** Dispatcher wake-up for mail on a thread an agent owns (scripts/mail_dispatch): `[mail] A new email on a thread you own: "Subject" from a@b.c.` */
 export const MAIL_WAKE = /^\s*\[mail\] (?:A new email|(\d+) new emails) on a thread you own(?:: "([^"\n]*)"(?: from ([^\s\n]+?))?)?(?:\.(?:\s|$)|\n)/
+/**
+ * Hermes injects other bracketed scaffolding as `user` rows with no display_kind (older rows, gateway and CLI paths).
+ * First match wins; each is a prefix so a user quoting the text mid-message stays a user bubble.
+ */
+const SYSTEM_RULES: Array<[RegExp, NoticeKind, string]> = [
+  [/^\[Your active task list was preserved across context compression\]/, 'system', 'Task list carried across context compaction'],
+  [/^\[(?:CONTEXT COMPACTION|CONTEXT SUMMARY|PRIOR CONTEXT)\b/, 'system', 'Earlier context was compacted'],
+  [/^\[Note: Some earlier conversation turns have been compacted/, 'system', 'Earlier context was compacted'],
+  [/^\[Skills pruned during compression/, 'system', 'Skills pruned during compaction'],
+  [/^\[System note: (?:Your|The) previous turn (?:was|in this session was) interrupted|^\[System note: A new message has arrived|^\[System: Continue now|^\[System: Your previous (?:response|tool call)|^\[System: The previous response was (?:truncated|cut off)|^\[System: the previous turn ended UNFINISHED/, 'resume', ''],
+  [/^\[(?:System: The active model for this chat has changed|Note: model was just switched|Note: the (?:one-turn|session) model override)/, 'model', ''],
+  [/^\[System: The user has (?:changed|cleared) the assistant's personality/, 'system', 'Personality changed'],
+  [/^\[IMPORTANT: \d+ background subagent delegations/, 'delegation', ''],
+  [/^\[IMPORTANT: \d+ background process results arrived/, 'process', ''],
+  [/^\[IMPORTANT: MCP servers have been reloaded/, 'system', 'Tools reloaded'],
+  [/^\[(?:SYSTEM NOTICE|System note: (?:The user's previous session was stopped|This (?:\w+) had an earlier Hermes session|plugin \S+ was installed|the language server reported))/, 'system', ''],
+  [/^\[System: (?:This conversation is now being answered on a different interface|The skills available in this conversation changed|You edited code in this turn)/, 'system', ''],
+  [/^\[(?:System|System note|SYSTEM)(?::|\])/, 'system', ''],
+]
+const systemRule = (text: string) => SYSTEM_RULES.find(([re]) => re.test(text))
 const clip = (text: string, max = 140) => { const line = text.replace(/\s+/g, ' ').trim(); return line.length > max ? `${line.slice(0, max - 1)}…` : line }
 const readMetadata = (value: unknown): Record<string, unknown> => {
   if (typeof value === 'string') { try { const parsed = JSON.parse(value); return parsed && typeof parsed === 'object' ? parsed : {} } catch { return {} } }
@@ -41,7 +61,8 @@ export function noticeForRow(row: { role: string; displayKind?: string | null; d
   const mail = !typed && !legacy && !invite && !goal && MAIL_WAKE.test(text) ? 'mail' as const : undefined
   const process = !typed && !legacy && !invite && !goal && !mail && /^\[IMPORTANT: (?:Background process \S+|\d+ background processes? completed)/.test(text) ? 'process' as const : undefined
   const wrapped = !typed && !legacy && !invite && !goal && !mail && !process && OOB_OPEN.test(text) ? 'steer' as const : undefined
-  const kind = typed ?? legacy ?? invite ?? goal ?? mail ?? process ?? wrapped
+  const sys = !typed && !legacy && !invite && !goal && !mail && !process && !wrapped ? systemRule(text.trimStart()) : undefined
+  const kind = typed ?? legacy ?? invite ?? goal ?? mail ?? process ?? wrapped ?? sys?.[1]
   if (!kind) return null
   const display = typeof readMetadata(row.displayMetadata).display_text === 'string' ? String(readMetadata(row.displayMetadata).display_text) : ''
   let summary = display
@@ -69,6 +90,9 @@ export function noticeForRow(row: { role: string; displayKind?: string | null; d
     const count = m?.[1] ? `${m[1]} emails` : 'mail'
     if (m) summary = `Received ${count}${m[2] ? `: ${m[2]}` : ''}${m[3] ? ` from ${m[3]}` : ''}`
   }
+  if (!summary && sys) summary = sys[2] || (kind !== 'system' ? '' : (/^\[(?:System(?: note)?:? ?|SYSTEM NOTICE[^\]]*?\]? ?)/.test(text.trimStart()) ? clip(text.trimStart().replace(/^\[(?:System(?: note)?:|SYSTEM NOTICE\s*—)\s*/, '').replace(/\]\s*$/, '')) : ''))
+  if (!summary && kind === 'delegation' && /^\[IMPORTANT: (\d+) background subagent/.test(text)) summary = `${/^\[IMPORTANT: (\d+)/.exec(text)?.[1]} background tasks finished`
+  if (!summary && kind === 'process') { const fold = /^\[IMPORTANT: (\d+) background process results/.exec(text); if (fold) summary = `${fold[1]} background processes completed` }
   // A steer row's text is the user's own instruction: show it, not a generic label.
   const steerFull = kind === 'steer' ? stripSteerEnvelope(text) : ''
   const tail = PROCESS_TAIL.exec(`\n${steerFull}`)

@@ -60,4 +60,22 @@ describe("noticeForRow", () => {
     expect(noticeForRow({ role: "user", text: "[mail] 2 new emails on a thread you own.\nThread: t1" })).toMatchObject({ kind: "mail", text: "Received 2 emails" });
     expect(noticeForRow({ role: "user", text: "please check [mail] on a thread you own" })).toBeNull();
   });
+  it("shows injected system scaffolding as muted notices", () => {
+    const cases: Array<[string, string, string]> = [
+      ["[Your active task list was preserved across context compression]\n- [>] 9. Backfill (in_progress)", "system", "Task list carried across context compaction"],
+      ["[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted", "system", "Earlier context was compacted"],
+      ["[Skills pruned during compression — reload before acting on these tasks]", "system", "Skills pruned during compaction"],
+      ["[System note: Your previous turn was interrupted before you could process the last tool result(s).", "resume", "Hermes resumed an interrupted turn"],
+      ["[System: Continue now. Execute the required tool calls.]", "resume", "Hermes resumed an interrupted turn"],
+      ["[System: The active model for this chat has changed to gpt-6 via provider x.]", "model", "Model changed"],
+      ["[Note: model was just switched from a to b via OpenAI Codex.]", "model", "Model changed"],
+      ["[IMPORTANT: 2 background subagent delegations completed]", "delegation", "2 background tasks finished"],
+      ["[IMPORTANT: 3 background process results arrived while this session was busy.", "process", "3 background processes completed"],
+      ["[IMPORTANT: MCP servers have been reloaded. +1 tool.]", "system", "Tools reloaded"],
+      ["[System note: plugin foo was installed and is live in this chat now]", "system", "plugin foo was installed and is live in this chat now"],
+    ];
+    for (const [text, kind, line] of cases) expect(noticeForRow({ role: "user", text })).toMatchObject({ kind, text: line });
+    expect(noticeForRow({ role: "user", text: "see [System note: x] and [CONTEXT COMPACTION" })).toBeNull();
+    expect(noticeForRow({ role: "user", text: "[Context: workspace file 'a']\n\nhello" })).toBeNull();
+  });
 });
