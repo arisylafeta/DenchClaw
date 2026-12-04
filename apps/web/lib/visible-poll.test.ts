@@ -49,4 +49,14 @@ describe("startVisiblePoll", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(run).toHaveBeenCalledTimes(2);
   });
+
+  it("abandons a hung run so the poll keeps going", async () => {
+    const run = vi.fn(() => new Promise<void>(() => {}));
+    const stop = startVisiblePoll(run, { everyMs: 1000, timeoutMs: 5000 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(6500);
+    expect(run).toHaveBeenCalledTimes(2);
+    stop();
+  });
 });

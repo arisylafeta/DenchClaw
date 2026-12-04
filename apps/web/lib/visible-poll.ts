@@ -9,6 +9,8 @@ export interface VisiblePollOptions {
   /** Optional slower delay used while this returns true (nothing to watch). */
   idle?: () => boolean;
   idleEveryMs?: number;
+  /** A run that has not settled after this long is abandoned so a hung request cannot stop the poll (default 30s). */
+  timeoutMs?: number;
   /** Run once immediately (default true). */
   immediate?: boolean;
 }
@@ -28,14 +30,22 @@ export function startVisiblePoll(run: () => Promise<unknown> | unknown, options:
     if (stopped) return;
     if (!visible() || inFlight) { schedule(); return; }
     inFlight = true;
-    try { await run(); } catch { /* the next tick retries */ } finally { inFlight = false; schedule(); }
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.resolve(run()),
+        new Promise<void>((resolve) => { giveUp = setTimeout(resolve, options.timeoutMs ?? 30_000); }),
+      ]);
+    } catch { /* the next tick retries */ } finally { clearTimeout(giveUp); inFlight = false; schedule(); }
   };
   const onVisible = () => { if (visible() && !stopped) { clearTimeout(timer); void tick(); } };
   if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisible);
+  if (typeof window !== "undefined") window.addEventListener("focus", onVisible);
   if (options.immediate === false) schedule(); else void tick();
   return () => {
     stopped = true;
     clearTimeout(timer);
     if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisible);
+    if (typeof window !== "undefined") window.removeEventListener("focus", onVisible);
   };
 }

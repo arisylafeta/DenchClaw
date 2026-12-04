@@ -9,7 +9,11 @@ const block = "max-h-72 overflow-auto rounded-md bg-[var(--color-surface-hover)]
 function CopyButton({ tool }: { tool: Pick<ToolSegment, "result" | "inline_diff"> }) {
   const [state, setState] = useState("");
   return <button type="button" className="rounded px-1 text-[10px] text-[var(--color-text-muted)] hover:underline focus-visible:outline-2" onClick={async () => {
-    try { await navigator.clipboard.writeText(previewCopyText(tool).slice(0, 200_000)); setState("Copied"); } catch { setState("Copy unavailable"); }
+    try {
+      const text = previewCopyText(tool).slice(0, 200_000);
+      await navigator.clipboard.writeText(text);
+      setState(text.includes("not kept in the browser]") ? "Copied (clipped)" : "Copied");
+    } catch { setState("Copy unavailable"); }
   }}>{state || "Copy full result"}</button>;
 }
 /** What a tool returned, in a form that fits the tool: code lines, a list of hits, a table or a diff. */
