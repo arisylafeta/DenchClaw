@@ -93,15 +93,21 @@ export function BuyerReviewsClient({ reviews }: { reviews: BuyerReviewListItem[]
         });
         return;
       }
-      toast.success(
-        decision === "approved" ? "Buyer approved for trade lots" : "Application rejected",
-        {
-          description:
-            decision === "approved"
-              ? `${selected.accountName} can now see trade lots in full.`
-              : `${selected.accountName} stays outside the buyer network.`,
-        },
-      );
+      if (decision === "approved" && result.emailSent === false) {
+        toast.warning("Approved, but the confirmation email failed", {
+          description: result.emailError,
+        });
+      } else {
+        toast.success(
+          decision === "approved" ? "Buyer approved for trade lots" : "Application rejected",
+          {
+            description:
+              decision === "approved"
+                ? `${selected.accountName} can see trade lots in full. A confirmation email was sent.`
+                : `${selected.accountName} stays outside the buyer network.`,
+          },
+        );
+      }
       setSelected(null);
       router.refresh();
     });
@@ -229,7 +235,7 @@ export function BuyerReviewsClient({ reviews }: { reviews: BuyerReviewListItem[]
           <DialogHeader>
             <DialogTitle>Review buyer application</DialogTitle>
             <DialogDescription>
-              Approving gives the whole account full access to trade lots (buyer network listings). Rejecting leaves it on the teaser view.
+              Approving gives the whole account full access to trade lots (buyer network listings) and emails the applicant a confirmation. Rejecting leaves it on the teaser view.
             </DialogDescription>
           </DialogHeader>
           {selected ? (

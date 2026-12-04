@@ -8,7 +8,7 @@ import { BuyerReviewsClient } from "./buyer-reviews-client";
 const reviewBuyerRequest = vi.hoisted(() => vi.fn());
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("./actions", () => ({ reviewBuyerRequest }));
-vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() } }));
 
 const review = {
   id: "req-1",

@@ -22,5 +22,5 @@ export type BuyerReviewListItem = {
 };
 
 export type BuyerReviewActionResult =
-  | { success: true }
+  | { success: true; emailSent?: boolean; emailError?: string }
   | { success: false; error: string };

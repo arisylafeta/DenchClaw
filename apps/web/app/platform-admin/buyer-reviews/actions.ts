@@ -2,7 +2,9 @@
 
 import { unstable_noStore as noStore, revalidatePath } from "next/cache";
 import { readRowsInBatches } from "@/lib/platform-admin/queries";
+import { getSiteEnv } from "@/lib/platform-admin/env";
 import { getSupabaseAdminClient } from "@/lib/platform-admin/supabase";
+import { sendBuyerNetworkApprovedEmail } from "@/lib/platform-admin/email/templates/buyer-network-approved";
 import type {
   BuyerReviewActionResult,
   BuyerReviewListItem,
@@ -25,7 +27,7 @@ type RequestRow = {
   created_at: string;
 };
 type AccountRow = { id: string; name: string; buyer_network_status: string };
-type UserRow = { id: string; name: string | null; email: string | null };
+type UserRow = { id: string; full_name: string | null; email: string | null };
 
 const REQUEST_COLUMNS =
   "id, account_id, user_id, message, order_size, use_case, company_name, company_number, phone, status, reviewed_by, reviewed_at, created_at";
@@ -55,7 +57,7 @@ export async function getBuyerReviews(): Promise<BuyerReviewListItem[]> {
     readRowsInBatches<AccountRow>(accountIds, (ids) =>
       db.from("accounts").select("id, name, buyer_network_status").in("id", ids)),
     readRowsInBatches<UserRow>(userIds, (ids) =>
-      db.from("users").select("id, name, email").in("id", ids)),
+      db.from("users").select("id, full_name, email").in("id", ids)),
   ]);
   const accounts = new Map(accountRows.map((a) => [a.id, a]));
   const users = new Map(userRows.map((u) => [u.id, u]));
@@ -71,7 +73,7 @@ export async function getBuyerReviews(): Promise<BuyerReviewListItem[]> {
       companyName: r.company_name,
       companyNumber: r.company_number,
       phone: r.phone,
-      applicantName: user?.name ?? null,
+      applicantName: user?.full_name ?? null,
       applicantEmail: user?.email ?? null,
       orderSize: r.order_size,
       useCase: r.use_case,
@@ -102,7 +104,8 @@ export async function reviewBuyerRequest(input: {
     if (input.decision !== "approved" && input.decision !== "rejected") {
       throw new Error("Decision must be approved or rejected");
     }
-    const { error } = await adminDb().rpc("review_buyer_network_request", {
+    const db = adminDb();
+    const { data: reviewed, error } = await db.rpc("review_buyer_network_request", {
       p_request_id: input.requestId,
       p_status: input.decision,
       p_reviewed_by: reviewerName,
@@ -112,6 +115,17 @@ export async function reviewBuyerRequest(input: {
         error.code === "P0002" ? "This application is no longer pending" : error.message,
       );
     }
+    if (input.decision === "approved") {
+      // The approval is saved; a failed email is reported, not rolled back.
+      const emailError = await sendApprovalEmail(
+        db,
+        (Array.isArray(reviewed) ? reviewed[0] : reviewed) as RequestRow | null,
+      );
+      revalidatePath("/platform-admin/buyer-reviews");
+      return emailError
+        ? { success: true, emailSent: false, emailError }
+        : { success: true, emailSent: true };
+    }
     revalidatePath("/platform-admin/buyer-reviews");
     return { success: true };
   } catch (error) {
@@ -120,4 +134,25 @@ export async function reviewBuyerRequest(input: {
       error: error instanceof Error ? error.message : "Could not save the decision",
     };
   }
+}
+
+/** Confirmation to the applicant. Returns an error message, or null when sent. */
+async function sendApprovalEmail(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  db: any,
+  request: RequestRow | null,
+): Promise<string | null> {
+  if (!request) return "Approved, but the application could not be read back to email the buyer";
+  const { data: user } = await db
+    .from("users")
+    .select("full_name, email")
+    .eq("id", request.user_id)
+    .maybeSingle();
+  if (!user?.email) return "No email address on file for the applicant";
+  const result = await sendBuyerNetworkApprovedEmail(user.email, {
+    recipient_name: user.full_name ?? user.email,
+    company_name: request.company_name,
+    platform_url: getSiteEnv().siteUrl,
+  });
+  return result.success ? null : (result.detail ?? result.error);
 }
