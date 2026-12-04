@@ -11,7 +11,7 @@ describe("buildBuyerNetworkApprovedHtml", () => {
       company_name: "Acme <Storage> Ltd",
       platform_url: "https://rebattery.io/",
     });
-    expect(html).toContain("in, Sam.");
+    expect(html).toContain("approved, Sam");
     expect(html).toContain("Acme &lt;Storage&gt; Ltd has");
     expect(html).toContain('href="https://rebattery.io/trade-lots"');
   });
