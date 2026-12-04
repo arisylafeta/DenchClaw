@@ -381,13 +381,9 @@ export function inferContentTabTitle(path: string, fallback?: string): string {
   if (path === "~platform-admin/jules-stats") return "Jules";
   if (path === "~platform-admin/listings") return "Listings";
   if (path === "~platform-admin/accounts") return "Accounts";
-  if (path === "~platform-admin/battery-review") return "Battery review";
-  if (path === "~platform-admin/battery-requests") {
-    return "Battery requests";
-  }
+  if (path === "~platform-admin/buyer-reviews") return "Buyer reviews";
   if (path === "~platform-admin/messages") return "Message monitoring";
   if (path === "~platform-admin/payout-reviews") return "Payout reviews";
-  if (path === "~platform-admin/label-review") return "Label review";
   if (path === "~platform-admin/transactions") return "Transactions";
   if (path === "~crm/inbox") return "Mail";
   if (path === "~crm/home") return "Home";

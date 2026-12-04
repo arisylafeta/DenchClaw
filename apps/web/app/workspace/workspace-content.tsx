@@ -1517,11 +1517,9 @@ function WorkspacePageInner({ hermesChats }: { hermesChats: HermesChatsControlle
         | "platform-proposals"
         | "platform-listings"
         | "platform-accounts"
-        | "platform-battery-review"
-        | "platform-battery-requests"
+        | "platform-buyer-reviews"
         | "platform-messages"
         | "platform-payout-reviews"
-        | "platform-label-review"
         | "platform-transactions",
     ) => {
       // Make sure the right panel is open and wide enough to actually use
@@ -1558,11 +1556,9 @@ function WorkspacePageInner({ hermesChats }: { hermesChats: HermesChatsControlle
         "platform-proposals": { path: "~platform-admin/proposals", name: "Recycler selection" },
         "platform-listings": { path: "~platform-admin/listings", name: "Listings" },
         "platform-accounts": { path: "~platform-admin/accounts", name: "Accounts" },
-        "platform-battery-review": { path: "~platform-admin/battery-review", name: "Battery review" },
-        "platform-battery-requests": { path: "~platform-admin/battery-requests", name: "Battery requests" },
+        "platform-buyer-reviews": { path: "~platform-admin/buyer-reviews", name: "Buyer reviews" },
         "platform-messages": { path: "~platform-admin/messages", name: "Message monitoring" },
         "platform-payout-reviews": { path: "~platform-admin/payout-reviews", name: "Payout reviews" },
-        "platform-label-review": { path: "~platform-admin/label-review", name: "Label review" },
         "platform-transactions": { path: "~platform-admin/transactions", name: "Transactions" },
       }[target];
       openTabForNode({ path: config.path, name: config.name, type: "folder" }, { preview: false });
@@ -2594,7 +2590,7 @@ function WorkspacePageInner({ hermesChats }: { hermesChats: HermesChatsControlle
                 : null
     ),
     activePlatformTarget: activeContentTab?.kind === "platform-admin"
-      ? activeContentTab.path.replace(/^~platform-admin\//, "") as "jules-stats" | "proposals" | "listings" | "accounts" | "battery-review" | "battery-requests" | "messages" | "payout-reviews" | "label-review" | "transactions"
+      ? activeContentTab.path.replace(/^~platform-admin\//, "") as "jules-stats" | "proposals" | "listings" | "accounts" | "buyer-reviews" | "messages" | "payout-reviews" | "transactions"
       : null,
     customCrmObjects,
     activeCrmObjectName: activeContentTab?.kind === "object" ? activeContentTab.path : null,

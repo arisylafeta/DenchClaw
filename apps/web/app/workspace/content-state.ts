@@ -88,11 +88,9 @@ export type PlatformAdminSection =
   | "proposals"
   | "listings"
   | "accounts"
-  | "battery-review"
-  | "battery-requests"
+  | "buyer-reviews"
   | "messages"
   | "payout-reviews"
-  | "label-review"
   | "transactions";
 
 export type ContentState =

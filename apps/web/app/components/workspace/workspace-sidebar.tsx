@@ -134,17 +134,15 @@ type WorkspaceSidebarProps = {
       | "platform-proposals"
       | "platform-listings"
       | "platform-accounts"
-      | "platform-battery-review"
-      | "platform-battery-requests"
+      | "platform-buyer-reviews"
       | "platform-messages"
       | "platform-payout-reviews"
-      | "platform-label-review"
       | "platform-transactions",
   ) => void;
   /** Currently-active CRM nav item, used to highlight the row. */
   activeCrmTarget?: "home" | "people" | "companies" | "campaigns" | "leaderboard" | "relay" | "inbox" | "calendar" | "trades-preview" | null;
   /** Currently-active marketplace operations page. */
-  activePlatformTarget?: "jules-stats" | "proposals" | "listings" | "accounts" | "battery-review" | "battery-requests" | "messages" | "payout-reviews" | "label-review" | "transactions" | null;
+  activePlatformTarget?: "jules-stats" | "proposals" | "listings" | "accounts" | "buyer-reviews" | "messages" | "payout-reviews" | "transactions" | null;
   /** Custom CRM tables (workspace.duckdb objects) to list under the default CRM nav. */
   customCrmObjects?: CustomCrmObject[];
   /** Currently-active custom CRM object name, used to highlight the row. */
@@ -476,16 +474,10 @@ export function WorkspaceSidebar({
 			icon: <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="m19 8 2 2 3-3" /></svg>,
 		},
 		{
-			id: "platform-battery-review" as const,
-			label: "Battery review",
-			target: "battery-review" as const,
-			icon: <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><rect x="2" y="6" width="18" height="12" rx="2" /><path d="M22 10v4" /><path d="m7 10 3 2-3 2" /></svg>,
-		},
-		{
-			id: "platform-battery-requests" as const,
-			label: "Battery requests",
-			target: "battery-requests" as const,
-			icon: <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><rect x="2" y="6" width="18" height="12" rx="2" /><path d="M22 10v4M7 12h8M11 8v8" /></svg>,
+			id: "platform-buyer-reviews" as const,
+			label: "Buyer reviews",
+			target: "buyer-reviews" as const,
+			icon: <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="m16 11 2 2 4-4" /></svg>,
 		},
 		{
 			id: "platform-messages" as const,
@@ -504,12 +496,6 @@ export function WorkspaceSidebar({
 			label: "Transactions",
 			target: "transactions" as const,
 			icon: <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M7 7h13l-3-3" /><path d="M17 17H4l3 3" /></svg>,
-		},
-		{
-			id: "platform-label-review" as const,
-			label: "Label review",
-			target: "label-review" as const,
-			icon: <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z" /><path d="M7.5 7.5h.01" /><path d="m9 13 2 2 4-4" /></svg>,
 		},
 	];
 

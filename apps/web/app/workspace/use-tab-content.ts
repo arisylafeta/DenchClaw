@@ -404,11 +404,9 @@ function resolveDerivedContent(
         section === "proposals" ||
         section === "listings" ||
         section === "accounts" ||
-        section === "battery-review" ||
-        section === "battery-requests" ||
+        section === "buyer-reviews" ||
         section === "messages" ||
         section === "payout-reviews" ||
-        section === "label-review" ||
         section === "transactions"
       ) {
         return { kind: "platform-admin", section };

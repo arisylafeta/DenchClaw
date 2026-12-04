@@ -60,11 +60,9 @@ describe("platform operations tabs", () => {
     expect(inferContentTabTitle("~platform-admin/jules-stats")).toBe("Jules");
     expect(inferContentTabTitle("~platform-admin/listings")).toBe("Listings");
     expect(inferContentTabTitle("~platform-admin/accounts")).toBe("Accounts");
-    expect(inferContentTabTitle("~platform-admin/battery-review")).toBe("Battery review");
-    expect(inferContentTabTitle("~platform-admin/battery-requests")).toBe("Battery requests");
+    expect(inferContentTabTitle("~platform-admin/buyer-reviews")).toBe("Buyer reviews");
     expect(inferContentTabTitle("~platform-admin/messages")).toBe("Message monitoring");
     expect(inferContentTabTitle("~platform-admin/payout-reviews")).toBe("Payout reviews");
-    expect(inferContentTabTitle("~platform-admin/label-review")).toBe("Label review");
     expect(inferContentTabTitle("~platform-admin/transactions")).toBe("Transactions");
   });
 });

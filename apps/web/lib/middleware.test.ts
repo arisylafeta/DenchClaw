@@ -65,8 +65,8 @@ describe("CRM auth middleware", () => {
     expect(login.status).toBe(307);
   });
 
-  it("protects battery requests and does not cache authenticated responses", async () => {
-    const path = "/platform-admin/battery-requests";
+  it("protects buyer reviews and does not cache authenticated responses", async () => {
+    const path = "/platform-admin/buyer-reviews";
     expect((await middleware(request(path))).status).toBe(307);
     refreshSessionTokenMock.mockResolvedValue({ email: "ari@rebattery.io" });
     const response = await middleware(request(path, { token: "synthetic-session" }));
