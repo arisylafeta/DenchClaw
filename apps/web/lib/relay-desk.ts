@@ -26,6 +26,7 @@ import { costClashes, sameMailbox } from "./relay-linked-core";
 import { addressesOf } from "./relay-people";
 import { sendAtProblem } from "./relay-send-time";
 import { callSlots } from "./relay-slots-core";
+import { chatInbox, chatPerson } from "./relay-chat";
 import { hasPriceMarker, type ToKind } from "./relay-talk-core";
 import { addTurn, draftRows, guardOf, isSent, type TalkRow } from "./relay-talk";
 import {
@@ -219,6 +220,74 @@ async function otherEmails(item: RelayItem, ownerId: string, asOf?: string): Pro
   return rows.filter((r) => r.last_message?.direction === "inbound" && (!asOf || (r.last_message?.at ?? "") <= asOf)).map((r) => ({
     item_id: r.id, subject: r.headline, at: r.last_message?.at ?? null, text: stripQuoted(r.last_message?.text ?? "").slice(0, 3000),
   }));
+}
+
+/** The tools Alex's own Claude chats get (relay_chat_mcp.py): read only, across all his emails, no desk run or open email. */
+export const CHAT_TOOLS = ["relay_inbox", "relay_email", "relay_person", "relay_threads", "relay_call_slots", "crm_query", "marketplace_account",
+  "marketplace_listings", "marketplace_deal", "penny_price"] as const;
+export type ChatTool = (typeof CHAT_TOOLS)[number];
+export const isChatTool = (v: unknown): v is ChatTool => typeof v === "string" && (CHAT_TOOLS as readonly string[]).includes(v);
+
+const str = (a: Record<string, unknown>, key: string) => (typeof a[key] === "string" ? (a[key] as string).trim() : "");
+
+/** One tool call from a chat. Shared look-ups check their arguments as the desk does; nothing here writes. */
+export async function chatTool(tool: ChatTool, raw: unknown): Promise<string> {
+  const ownerId = await deskOwner();
+  const a = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  switch (tool) {
+    case "relay_inbox": {
+      const limit = typeof a.limit === "number" && a.limit >= 1 ? Math.min(Math.round(a.limit), 60) : 30;
+      return JSON.stringify(await chatInbox(ownerId, limit));
+    }
+    case "relay_email": {
+      const id = str(a, "item_id");
+      if (!id) throw new RelayError(400, "item_id is required (from relay_inbox or relay_person).");
+      return JSON.stringify(await deskState(await ownItem(id, ownerId), ownerId));
+    }
+    case "relay_person": {
+      const who = str(a, "who");
+      if (!who) throw new RelayError(400, "who is required: an email address, name or company.");
+      return JSON.stringify(await chatPerson(ownerId, who.slice(0, 200), str(a, "about").slice(0, 300)));
+    }
+    case "relay_threads": {
+      const checked = readDeskArgs("relay_threads", a);
+      if (!checked.ok) throw new RelayError(400, checked.why);
+      const threads = await findThreads(ownerId, "", checked.args.person, checked.args.about, 8);
+      return threads.length ? JSON.stringify(threads) : `Alex has no Relay thread with "${checked.args.person}".`;
+    }
+    case "relay_call_slots": {
+      const checked = readDeskArgs("relay_call_slots", a);
+      if (!checked.ok) throw new RelayError(400, checked.why);
+      const slots = callSlots({ busy: checked.args.busy, now: new Date(), theirZone: checked.args.their_timezone, minutes: checked.args.minutes });
+      return slots.length ? JSON.stringify(slots) : "No free slot in the next ten weekdays under Alex's rules.";
+    }
+    default: {
+      const checked = readDeskArgs(tool, a);
+      if (!checked.ok) throw new RelayError(400, checked.why);
+      switch (tool) {
+        case "crm_query": return crmQuery((checked.args as DeskArgs["crm_query"]).sql);
+        case "marketplace_account": {
+          const found = await marketplaceAccount((checked.args as DeskArgs["marketplace_account"]).email);
+          return found ? JSON.stringify(found) : "Couldn't read the marketplace just now.";
+        }
+        case "marketplace_listings": {
+          const q = checked.args as DeskArgs["marketplace_listings"];
+          const { listings, errors } = await marketplaceListings(q.query, q.limit);
+          return JSON.stringify({
+            listings: listings.map((c) => ({ id: c.key.replace(/^listing:/, ""), title: c.title, seller: c.seller, make: c.make, model: c.model, kwh: c.kwh, price: c.price, currency: c.currency, country: c.country, year: c.year, soh: c.soh, link: c.href })),
+            note: errors.length ? errors.join(" ") : undefined,
+          });
+        }
+        case "marketplace_deal": return marketplaceRecord((checked.args as DeskArgs["marketplace_deal"]).id);
+        case "penny_price": {
+          const battery = (checked.args as DeskArgs["penny_price"]).battery;
+          const cards = (await pennyCards()).filter((c) => matchesQuery(`${c.battery_key} ${c.battery} ${c.segment}`, battery)).slice(0, 5);
+          return cards.length ? JSON.stringify(cards) : `Penny has no price card matching "${battery}".`;
+        }
+      }
+    }
+  }
+  throw new RelayError(400, "Unknown tool.");
 }
 
 /** The brief (appended to the session's system prompt) and the prompt for one turn, both built fresh from the email now. */

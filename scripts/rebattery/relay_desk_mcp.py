@@ -130,12 +130,14 @@ def http_post(url: str, body: dict, secret: str, timeout: int = TOOL_TIMEOUT) ->
 class Server:
     """The JSON-RPC handling, apart from stdio so it can be tested. post: (url, body) -> (status, json)."""
 
+    tools = TOOLS
+
     def __init__(self, item: str, run: str, dry_run: bool, post: Callable[[str, dict], tuple[int, dict]], crm_url: str = CRM_URL, as_of: str | None = None):
         self.item, self.run, self.dry_run, self.post, self.crm_url = item, run, dry_run, post, crm_url
         self.as_of = as_of if dry_run else None  # a replay (technical test set) is always a dry run
 
     def call_tool(self, name: str, args: Any) -> dict:
-        if name not in TOOL_NAMES:
+        if name not in {t["name"] for t in self.tools}:
             return {"content": [{"type": "text", "text": f"Unknown tool {name}."}], "isError": True}
         body = {"item": self.item, "run": self.run, "args": args if isinstance(args, dict) else {}, "dry_run": self.dry_run}
         if self.as_of:
@@ -164,7 +166,7 @@ class Server:
         if method == "ping":
             return reply({})
         if method == "tools/list":
-            return reply({"tools": TOOLS})
+            return reply({"tools": self.tools})
         if method == "tools/call":
             if not isinstance(params, dict) or not isinstance(params.get("name"), str):
                 return {"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32602, "message": "tools/call needs a name"}}

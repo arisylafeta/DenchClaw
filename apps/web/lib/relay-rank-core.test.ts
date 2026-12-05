@@ -228,3 +228,13 @@ describe("nobody replied", () => {
     expect(score([item({ tab: "other" })]).tag).toBeNull();
   });
 });
+
+describe("urgent emails", () => {
+  it("are never ranked down as a thanks or holding reply", () => {
+    const ack = item({ id: "a", email: "helmuth@dialog.example", name: "Helmuth Grolman", contactType: "partner", situation: "ack", priority: "medium" });
+    const urgentAck = { ...ack, id: "u", priority: "urgent" };
+    expect(signalsOf([ack], new Date()).lowStake).toBe(true);
+    expect(signalsOf([urgentAck], new Date()).lowStake).toBe(false);
+  });
+});
+

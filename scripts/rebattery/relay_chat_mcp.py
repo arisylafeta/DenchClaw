@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Relay for Alex's own Claude chats: an MCP server over stdio, with no dependencies.
+
+Registered in Alex's Claude Code settings (/root/.claude-alex/.claude.json, user scope), so every Claude Code chat on this
+machine can ask Relay who is waiting, read one email or person in full, and use Relay's look-ups (prices, call times,
+marketplace, CRM). Every tool is a POST to the CRM's /api/relay/internal/chat/tools/<tool> with the internal secret (read
+from its 0600 file). Read only: nothing here drafts, writes or sends. The desk's own server is relay_desk_mcp.py.
+"""
+from __future__ import annotations
+
+import sys
+from typing import Any
+
+from relay_desk_mcp import CRM_URL, TOOLS as DESK_TOOLS, Server, _S, _schema, http_post, read_secret
+
+SHARED = ("relay_threads", "relay_call_slots", "crm_query", "marketplace_account", "marketplace_listings", "marketplace_deal", "penny_price")
+READ = {"readOnlyHint": True}
+
+TOOLS: list[dict[str, Any]] = [
+    {"name": "relay_inbox", "description": "Alex's morning list from Relay: everyone waiting on a reply, most urgent first (band now/today/week/later, why, "
+     "how long, their newest email), the top ones in full with every draft Relay has ready for them (the reply and the emails that go with it, each with draft_id and "
+     "version) and open to-dos; everyone else waiting as one line each (also_waiting: never leave them out); then the people Alex is waiting on (waiting_on_them). Start here for 'what emails do I need to reply to'. Read only.",
+     "inputSchema": _schema({"limit": {"type": "integer", "description": "People to include, default 30."}}), "annotations": READ},
+    {"name": "relay_email", "description": "One email in full by item_id (from relay_inbox or relay_person): the whole thread cleaned, Relay's drafts with "
+     "versions, the stock that fits with Relay's prices, their other waiting emails, related threads with suppliers, and Alex's rules. Read only.",
+     "inputSchema": _schema({"item_id": _S}, ["item_id"]), "annotations": READ},
+    {"name": "relay_person", "description": "Everything on one person or company (email address, name or company): their addresses Relay counts as one person, "
+     "their emails in Relay (open first) and Alex's threads with them. Read only.",
+     "inputSchema": _schema({"who": _S, "about": {**_S, "description": "Words it is about: a pack, a tag, a deal."}}, ["who"]), "annotations": READ},
+    *[t for t in DESK_TOOLS if t["name"] in SHARED],
+]
+
+
+class ChatServer(Server):
+    """The desk's JSON-RPC handling, with the chat's tools and endpoint: no email at hand and no desk run."""
+
+    tools = TOOLS
+
+    def __init__(self, post, crm_url: str = CRM_URL):
+        super().__init__("", "", False, post, crm_url)
+
+    def call_tool(self, name: str, args: Any) -> dict:
+        if name not in {t["name"] for t in self.tools}:
+            return {"content": [{"type": "text", "text": f"Unknown tool {name}."}], "isError": True}
+        try:
+            status, answer = self.post(f"{self.crm_url}/api/relay/internal/chat/tools/{name}", {"args": args if isinstance(args, dict) else {}})
+        except (OSError, ValueError) as error:
+            return {"content": [{"type": "text", "text": f"Couldn't reach Relay: {str(error)[:200]}"}], "isError": True}
+        if status == 200 and isinstance(answer.get("text"), str):
+            return {"content": [{"type": "text", "text": answer["text"]}], "isError": False}
+        return {"content": [{"type": "text", "text": str(answer.get("error") or f"Relay answered {status}.")}], "isError": True}
+
+
+def main() -> int:
+    secret = read_secret()
+    ChatServer(lambda url, body: http_post(url, body, secret)).serve()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

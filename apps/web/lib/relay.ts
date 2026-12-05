@@ -140,7 +140,8 @@ export const PRIORITY_ORDER = `case i.priority when 'urgent' then 0 when 'overdu
 
 /** Items waiting on the owner, by tab, most important first. Snoozed items stay hidden until their time comes. */
 export async function listRelayItems(ownerId: string, tab: RelayTab): Promise<RelayItem[]> {
-  await finaliseDealJobs(ownerId);
+  // Housekeeping before the read; a read-only connection (a replay, a test copy) skips it and still gets the list.
+  await finaliseDealJobs(ownerId).catch((error: { code?: string }) => { if (error?.code !== "25006") throw error; });
   return withDealInfo(await queryPg<RelayItem>(
     `select ${ITEM_COLUMNS} from relay_item i
      where i.owner_id = $1::uuid and i.status = 'open' and i.tab = $2 and (i.snooze_until is null or i.snooze_until <= now())
@@ -551,7 +552,8 @@ export async function linkDeal(itemId: string, ownerId: string, listingId: strin
 async function dealJobsFor(itemIds: string[]): Promise<Map<string, RelayDealJob>> {
   if (!itemIds.length) return new Map();
   await queryPg(`update relay_job set status = 'failed', error = 'Timed out', finished_at = now()
-    where item_id = any($1) and status in ('queued','running','finalising') and created_at < now() - ($2 || ' minutes')::interval`, [itemIds, String(JOB_STALE_MINUTES)]);
+    where item_id = any($1) and status in ('queued','running','finalising') and created_at < now() - ($2 || ' minutes')::interval`, [itemIds, String(JOB_STALE_MINUTES)])
+    .catch((error: { code?: string }) => { if (error?.code !== "25006") throw error; });  // read-only connection: skip the clean-up
   const rows = await queryPg<Omit<RelayDealJob, "action"> & { note: string }>(`select distinct on (item_id) id, item_id, status, steps, error, result, created_at::text, note
     from relay_job where item_id = any($1) and left(note, 6) = $2 order by item_id, created_at desc`, [itemIds, DEAL_NOTE]);
   return new Map(rows.map(({ note, ...r }) => [r.item_id, { ...r, action: note.startsWith("[deal:update]") ? "update" : "create" }]));

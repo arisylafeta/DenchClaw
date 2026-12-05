@@ -326,7 +326,8 @@ export function signalsOf(group: RankItem[], now = new Date()): RankSignals {
     automated,
     admin: group.every((i) => NOISE_TYPES.has(i.contactType ?? "") || i.situation === "admin"),
     otherTab: group.every((i) => i.tab === "other"),
-    lowStake: group.every((i) => LOW_STAKE.has(i.situation ?? "")),
+    // An email the scan marked urgent is never "just a thanks", whatever its situation says (Helmuth, 4 Dec 2026).
+    lowStake: group.every((i) => LOW_STAKE.has(i.situation ?? "")) && !group.some((i) => i.priority === "urgent"),
   };
 }
 
