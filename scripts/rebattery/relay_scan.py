@@ -423,6 +423,13 @@ def overdue(tab: str, reason: str, msgs: list[dict], waiting_since: dt.datetime,
     return due if now >= due else None
 
 
+def still_waiting(tab: str, reason: str, last: dict, counterpart: str, ctx: dict) -> bool:
+    """An unanswered email from a real person who asked something, from someone we deal with: never just expire it."""
+    if is_automated(counterpart, last.get("subject")) or reason in ("needs no reply", "answer to Jules") or not asks_something(last.get("text")):
+        return False
+    return tab == "action" or bool(ctx.get("known") or ctx.get("deal_linked") or ctx.get("contact_type") in ("buyer", "supplier", "partner", "logistics"))
+
+
 def classify_thread(msgs: list[dict], ctx: dict, now: dt.datetime, days: int = 14, follow_days: int = 30) -> dict:
     """Decide tab (or None: nothing to show), reason, waiting_since and counterpart for one thread.
 
@@ -442,6 +449,13 @@ def classify_thread(msgs: list[dict], ctx: dict, now: dt.datetime, days: int = 1
     if last["direction"] == "inbound":
         if (ctx.get("last_to") or {}).get(counterpart) and ctx["last_to"][counterpart] > last["at"]:
             return {**out, "tab": None, "reason": "owner wrote to them since", "done_reason": "replied"}
+        last_ours = max([x["at"] for x in msgs if x["direction"] == "outbound"], default=dt.datetime.min.replace(tzinfo=dt.timezone.utc))
+        theirs = [m for m in msgs if m["direction"] == "inbound" and m["at"] > last_ours]
+        if any(m.get("rfc_message_id") and m["rfc_message_id"] in (ctx.get("team_answered") or set()) for m in theirs):
+            return {**out, "tab": None, "reason": "the team replied to it", "done_reason": "replied"}
+        wa = (ctx.get("whatsapp_out") or {}).get(counterpart)
+        if wa and wa > last["at"]:
+            return {**out, "tab": None, "reason": "answered on WhatsApp", "done_reason": "replied"}
         run = [m for m in msgs if m["at"] > max([x["at"] for x in msgs if x["direction"] == "outbound"], default=dt.datetime.min.replace(tzinfo=dt.timezone.utc))]
         waiting_since = run[0]["at"] if run else last["at"]
         # Triage records its verdict as proposed_state and only moves it to automated_state when a later
@@ -475,10 +489,13 @@ def classify_thread(msgs: list[dict], ctx: dict, now: dt.datetime, days: int = 1
             tab, reason = "action", f"overdue: {reason}, nobody replied for {hours} h"
             out["overdue_since"] = late
         limit = follow_days if tab == "action" and ((triage_action and not triage_archived) or late) else days
+        # Ageing out never hides someone still waiting on an answer: that email is "dropped" (it shows in the morning
+        # list's dropped section) rather than "expired" (gone). Alex, 5 Dec 2026, after 146 had expired unseen.
+        aged = "dropped" if still_waiting(tab, reason, last, counterpart, ctx) else "expired"
         if age_days > limit and not ctx.get("existing_open"):
-            return {**out, "tab": None, "reason": "older than window", "done_reason": "expired"}
+            return {**out, "tab": None, "reason": "older than window", "done_reason": aged}
         if tab == "other" and age_days > days:
-            return {**out, "tab": None, "reason": "older than window", "done_reason": "expired"}
+            return {**out, "tab": None, "reason": "older than window", "done_reason": aged}
         return {**out, "tab": tab, "reason": reason, "waiting_since": waiting_since}
 
     # The owner wrote last.
@@ -603,7 +620,7 @@ def load_threads(cur, owner_id: str, since: dt.datetime, extra_thread_ids: list[
     cur.execute(
         """select m.id, m.thread_id, m.direction, m.state, m.purpose, m.campaign_id, m.identity_key, m.gmail_message_id,
                   m.from_email, m.to_emails, m.cc_emails, m.subject, m.body_text, m.body_html, m.body_preview, m.labels,
-                  m.in_reply_to, m.rfc_references, coalesce(m.sent_at, m.accepted_at, m.created_at) as at, p.full_name as from_name
+                  m.in_reply_to, m.rfc_references, m.rfc_message_id, coalesce(m.sent_at, m.accepted_at, m.created_at) as at, p.full_name as from_name
              from mail_message m left join crm_people p on p.id = m.from_person_id
             where m.mailbox_owner_id = %s and m.thread_id = any(%s)""",
         (owner_id, list(threads)))
@@ -631,6 +648,41 @@ def load_written_to(cur) -> tuple[set, set]:
               and coalesce(m.purpose, '') <> 'marketing'""")
     emails = {email_of(r["email"]) for r in cur.fetchall()} - {""}
     return emails, {domain_of(e) for e in emails} - FREEMAIL - {OWN_DOMAIN, ""}
+
+
+TEAM_ADDRESSES = ("alex@rebattery.io", "sean@rebattery.io", "ari@rebattery.io", "supply@rebattery.io", "buy@rebattery.io", "hello@rebattery.io")
+MESSAGE_ID = re.compile(r"<[^<>\s]+>")
+
+
+def load_team_answers(cur, since: dt.datetime) -> set[str]:
+    """Message ids anyone on the team has replied to (In-Reply-To or References of an email they sent), from any mailbox:
+    Sean answering an email in his own inbox answers the same email in Alex's."""
+    cur.execute(
+        """select in_reply_to, rfc_references from mail_message
+            where direction = 'outbound' and lower(from_email) = any(%s) and state in ('accepted', 'frozen')
+              and coalesce(sent_at, accepted_at, created_at) >= %s""", (list(TEAM_ADDRESSES), since))
+    out: set[str] = set()
+    for r in cur.fetchall():
+        out.update(MESSAGE_ID.findall(f"{r['in_reply_to'] or ''} {r['rfc_references'] or ''}"))
+    return out
+
+
+def load_whatsapp_answers(cur, since: dt.datetime) -> dict[str, dt.datetime]:
+    """When we last wrote to each person on WhatsApp, by their CRM email: the chat's members whose WhatsApp identity is
+    linked to a CRM person. Only linked contacts count (21 on 5 Dec 2026)."""
+    cur.execute("select to_regclass('whatsapp_identity_link') is not null as ok")
+    if not cur.fetchone()["ok"]:
+        return {}
+    cur.execute(
+        """select lower(p.email) as email, max(m.occurred_at) as at
+             from whatsapp_message m
+             join whatsapp_thread_member tm on tm.thread_id = m.thread_id
+             join whatsapp_identity_link l on l.identity_id = tm.identity_id and l.person_id is not null and (l.valid_to is null or l.valid_to > now())
+             join crm_people p on p.id = l.person_id
+            where m.direction = 'outbound' and m.deleted_at is null and m.occurred_at >= %s and coalesce(p.email, '') <> ''
+              and lower(p.email) not like '%%@rebattery.io'
+            group by 1""", (since,))
+    return {r["email"]: r["at"] for r in cur.fetchall()}
 
 
 def load_contact_maps(cur, owner_id: str, since: dt.datetime) -> tuple[dict, dict, dict]:
@@ -890,9 +942,19 @@ def parse_reply_checks(text: str, keys: set[str]) -> dict[str, dict]:
 
 
 def unsure_rows(rows: list[dict]) -> list[dict]:
-    """Rows whose tab came from the keyword rules for a newest email from them."""
-    return [r for r in rows if r.get("tab") in ("action", "other") and r.get("reason") in FALLBACK_REASONS
-            and (r.get("last_message") or {}).get("direction") == "inbound"]
+    """Rows whose tab came from the keyword rules, or that Gmail triage filed away, for a newest email from a person.
+    Triage-filed ones were never checked before; Fortum's PO question sat under "triage: archived" (5 Dec 2026)."""
+    def unsure(r: dict) -> bool:
+        if (r.get("last_message") or {}).get("direction") != "inbound":
+            return False
+        if r.get("tab") is None and r.get("done_reason") == "dropped":
+            return True  # aged out: kept as dropped only if the check agrees they still need an answer
+        if r.get("tab") not in ("action", "other"):
+            return False
+        if r.get("reason") in FALLBACK_REASONS:
+            return True
+        return r.get("tab") == "other" and str(r.get("reason") or "").startswith("triage:") and not is_automated(r.get("counterpart_email"), r.get("subject"))
+    return [r for r in rows if unsure(r)]
 
 
 def apply_reply_check(row: dict, check: dict) -> None:
@@ -922,7 +984,13 @@ def check_unsure(rows: list[dict], model, now: dt.datetime, save: bool, path: Pa
         for key, check in found.items():
             cache[key] = {**check, "at": now.isoformat()}
     for r in unsure_rows(rows):
-        if r["newest_message_id"] in cache:
+        if r["newest_message_id"] not in cache:
+            continue
+        if r.get("tab") is None:
+            check = cache[r["newest_message_id"]]
+            r["done_reason"] = "dropped" if check["reply"] else "expired"
+            r["reason"] = f"older than window; model check: {check['why'] or ('still needs a reply' if check['reply'] else 'no reply needed')}"
+        else:
             apply_reply_check(r, cache[r["newest_message_id"]])
     if save:
         keep = (now - dt.timedelta(days=REPLY_CHECK_DAYS)).isoformat()
@@ -1018,7 +1086,7 @@ def plan_writes(rows: list[dict], existing: dict[str, dict], now: dt.datetime, s
             reopen_unanswered = item["status"] == "done" and item.get("done_reason") == "replied" and row.get("tab") == "action"
             # Closed by the scan itself for age while nobody had answered them: overdue, so back to Action. Never one Alex
             # closed himself (No reply needed is done_reason user_done).
-            reopen_overdue = item["status"] == "done" and item.get("done_reason") == "expired" and bool(row.get("overdue_since"))
+            reopen_overdue = item["status"] == "done" and item.get("done_reason") in ("expired", "dropped") and bool(row.get("overdue_since"))
             if (new_message and row.get("tab")) or reopen_follow or reopen_unanswered or reopen_overdue:
                 ops.append({"op": "update", "gmail_thread_id": gid, "id": item["id"], "kind": "reopen",
                             "values": {**fields, **content, **CLEAR_USER_TAB, "status": "open", "done_reason": None}})
@@ -1155,6 +1223,7 @@ def build_rows(threads: dict[str, dict], existing: dict[str, dict], ctx_global: 
         # "Owner wrote to them since" counts only a new email from him, not a reply in another conversation.
         ctx = {"triage": tri, "contact_type": contact_type, "deal_linked": deal_linked,
                "our_refs": ctx_global.get("our_refs", set()), "jules_needs_person": ctx_global.get("jules_needs_person", set()),
+               "team_answered": ctx_global.get("team_answered", set()), "whatsapp_out": ctx_global.get("whatsapp_out", {}),
                "last_to": ctx_global.get("last_new_to", ctx_global["last_to"]), "last_from": ctx_global["last_from"],
                "known": bool(person) or bool(company_row) or counterpart in ctx_global["last_to"],
                "first_contact": counterpart not in ctx_global["written_emails"] and domain_of(counterpart) not in ctx_global["written_domains"],
@@ -1367,6 +1436,8 @@ def main(argv: list[str] | None = None) -> int:
             "last_to": last_to, "last_from": last_from, "last_new_to": last_new_to,
         }
         ctx_global["written_emails"], ctx_global["written_domains"] = load_written_to(cur)
+        ctx_global["team_answered"] = load_team_answers(cur, since)
+        ctx_global["whatsapp_out"] = relay_people.fold(load_whatsapp_answers(cur, since), linked["people"])
         ctx_global["listings"] = load_listings(cur, set().union(*ctx_global["deals"].values()) if ctx_global["deals"] else set())
         ctx_global["our_refs"] = load_our_refs(cur, threads)
         ctx_global["jules_needs_person"] = jules_needs_person(load_json(JULES_NOTES, {}) or {})

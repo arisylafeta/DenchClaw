@@ -71,6 +71,16 @@ export async function chatInbox(ownerId: string, limit = 30) {
       drafts, todos,
     };
   }));
+  // Emails that aged out while the sender was still waiting on an answer (the scan's done_reason "dropped"), newest
+  // first, leaving out anyone already on the list above.
+  const listed = new Set(all.flatMap(({ row }) => [...row.itemIds, ...row.reviewIds]));
+  const dropped = (await queryPg<ItemRow>(
+    `select id, counterpart_name, counterpart_email, headline, context, last_message, tab, status, waiting_since, mail_thread_id, overdue_since
+       from relay_item where owner_id = $1::uuid and status = 'done' and done_reason = 'dropped' and updated_at > now() - interval '60 days'
+      order by coalesce(waiting_since, updated_at) desc limit 40`, [ownerId])).filter((it) => !listed.has(it.id)).map((it) => ({
+    item_id: it.id, name: it.counterpart_name ?? it.counterpart_email, email: it.counterpart_email, subject: it.headline,
+    summary: it.context, waiting_since: it.waiting_since, newest: theirs(it),
+  }));
   const chase = (await listRelayItems(ownerId, "follow")).slice(0, 25).map((it) => ({
     item_id: it.id, name: it.counterpart_name ?? it.counterpart_email, email: it.counterpart_email, subject: it.headline,
     summary: it.context, waiting_since: it.waiting_since,
@@ -82,6 +92,7 @@ export async function chatInbox(ownerId: string, limit = 30) {
       rank: limit + i + 1, band, name: row.name, company: row.company, ask: row.ask, waited: row.waited, tag: row.tag,
       item_ids: [...new Set([...row.itemIds, ...row.reviewIds])], has_draft: row.hasDraft,
     })),
+    dropped,
     waiting_on_them: chase,
     scheduled: view.scheduled.map((r) => ({ name: r.name, ask: r.ask, at: r.scheduledAt })),
   };

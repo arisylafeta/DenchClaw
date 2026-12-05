@@ -852,3 +852,48 @@ def _people_links(conn, owner, rp):
     again = rp.link_people(cur, owner, said, apply=True)
     cur.execute("select address from relay_person_address")
     assert again["links"] == 0 and [r["address"] for r in cur.fetchall()] == ["eco@example.org"]
+
+
+# ---------- safety net (5 Dec 2026): team and WhatsApp answers, dropped instead of expired, wider reply checks ----------
+
+def test_an_email_the_team_answered_from_another_inbox_is_replied():
+    msgs = [msg("inbound", 1, "Can we talk on Monday?", rfc_message_id="<abc@byotta.com>")]
+    r = rs.classify_thread(msgs, ctx(team_answered={"<abc@byotta.com>"}), NOW)
+    assert (r["tab"], r["done_reason"], r["reason"]) == (None, "replied", "the team replied to it")
+    assert rs.classify_thread(msgs, ctx(team_answered={"<other@x>"}), NOW)["tab"] == "action"
+
+
+def test_a_whatsapp_message_after_their_email_answers_it():
+    msgs = [msg("inbound", 2, "What price for 20 packs?")]
+    r = rs.classify_thread(msgs, ctx(whatsapp_out={"tom@dealer.no": NOW - dt.timedelta(days=1)}), NOW)
+    assert (r["done_reason"], r["reason"]) == ("replied", "answered on WhatsApp")
+    before = rs.classify_thread(msgs, ctx(whatsapp_out={"tom@dealer.no": NOW - dt.timedelta(days=3)}), NOW)
+    assert before["tab"] == "action"
+
+
+def test_ageing_out_drops_a_question_instead_of_expiring_it():
+    asked = [msg("outbound", 40, "Can you send photos?"), msg("inbound", 35, "Please send me more information. What price can you do?")]
+    assert rs.classify_thread(asked, ctx(), NOW)["done_reason"] == "dropped"
+    thanks = [msg("outbound", 40, "Here you go"), msg("inbound", 35, "Thanks, got it.")]
+    assert rs.classify_thread(thanks, ctx(), NOW)["done_reason"] == "expired"
+    pitch = [msg("inbound", 35, "Could we book a demo of our lead generation tool?", frm="sales@vendor.example")]
+    assert rs.classify_thread(pitch, ctx(known=False), NOW)["done_reason"] == "expired"
+
+
+def test_triage_filed_emails_from_people_get_the_reply_check():
+    def row(reason, frm="adrian@fortum.com", tab="other"):
+        return {"tab": tab, "reason": reason, "counterpart_email": frm, "subject": "PO", "last_message": {"direction": "inbound"}}
+    rows = [row("triage: archived"), row("triage: 5 Read"), row("triage: archived", frm="noreply@stripe.com"),
+            row("answer to Jules"), row("moved by you"), row("needs no reply")]
+    picked = [(r["reason"], r["counterpart_email"]) for r in rs.unsure_rows(rows)]
+    assert picked == [("triage: archived", "adrian@fortum.com"), ("triage: 5 Read", "adrian@fortum.com"), ("needs no reply", "adrian@fortum.com")]
+
+
+def test_a_dropped_email_stays_dropped_only_if_the_reply_check_agrees(tmp_path):
+    def row(key):
+        return {"gmail_thread_id": key, "tab": None, "done_reason": "dropped", "reason": "older than window", "newest_message_id": key,
+                "counterpart_email": "jason@wingain.example", "subject": "Stock", "last_message": {"direction": "inbound", "text": "Please send more information"}}
+    rows = [row("k1"), row("k2")]
+    model = lambda prompt: json.dumps([{"key": "k1", "reply": True, "why": "asks for more information"}, {"key": "k2", "reply": False, "why": "a thanks"}])
+    rs.check_unsure(rows, model, NOW, save=False, path=tmp_path / "checks.json")
+    assert [(r["done_reason"], r["tab"]) for r in rows] == [("dropped", None), ("expired", None)]
