@@ -7,6 +7,7 @@ import { addressesOf } from "./relay-people";
 import { listWaiting } from "./relay-rank";
 import type { RankBand } from "./relay-rank-core";
 import { draftRows } from "./relay-talk";
+import { clip, draftFlags, draftStatus } from "./relay-chat-core";
 
 /**
  * Relay for Alex's own Claude chats, the reading part: his morning list (who is waiting, best first, with every draft
@@ -44,31 +45,79 @@ async function draftsFor(itemIds: string[]) {
   }));
 }
 
+/**
+ * The newest email between us and these people, on any thread and from any of our inboxes: a draft older than this answers
+ * a conversation that has moved on (Lubomír's 20 Nov draft, after he and Alex had written on another thread).
+ */
+async function newestBetween(addresses: string[]): Promise<{ at: string | null; inbound: boolean } | null> {
+  const list = [...new Set(addresses.map((a) => a.trim().toLowerCase()).filter(Boolean))];
+  if (!list.length) return null;
+  const [row] = await queryPg<{ at: string | null; direction: string | null }>(
+    `select coalesce(sent_at, accepted_at, created_at)::text as at, direction from mail_message
+      where state in ('accepted', 'received', 'frozen')
+        and (lower(from_email) = any($1) or exists (select 1 from unnest(coalesce(to_emails, '{}') || coalesce(cc_emails, '{}')) a where lower(a) = any($1)))
+      order by coalesce(sent_at, accepted_at, created_at) desc limit 1`, [list]);
+  return row?.at ? { at: row.at, inbound: row.direction === "inbound" } : null;
+}
+
+/** The checker's reading of each draft (relay_check_drafts.py), only where it read the version Relay has now. */
+async function checksFor(draftIds: string[]): Promise<Map<string, { must_fix: string[]; to_verify: string[] }>> {
+  if (!draftIds.length) return new Map();
+  const rows = await queryPg<{ id: string; checks: { must_fix?: string[]; to_verify?: string[] } | null }>(
+    `select d.id, d.checks from relay_draft d join mail_message m on m.id = d.mail_message_id
+      where d.id = any($1) and d.checks is not null and d.checked_version = m.updated_at::text`, [draftIds]).catch(() => []);
+  return new Map(rows.map((r) => [r.id, { must_fix: r.checks?.must_fix ?? [], to_verify: r.checks?.to_verify ?? [] }]));
+}
+
 async function todosFor(itemIds: string[]) {
   if (!itemIds.length) return [];
   return queryPg<{ id: string; item_id: string; title: string; detail: string | null; kind: string; state: string }>(
     `select id, item_id, title, detail, kind, state from relay_todo where item_id = any($1) and state in ('suggested', 'accepted') order by created_at`, [itemIds]);
 }
 
+/** The reply Relay has ready for this person, if the conversation has moved on since it was written: the item it sits on. */
+export async function staleReply(ownerId: string, itemIds: string[]): Promise<string | null> {
+  const [items, drafts] = await Promise.all([itemsByIds(itemIds), draftsFor(itemIds)]);
+  const replies = drafts.filter((d) => d.kind === "reply");
+  if (!replies.length) return null;
+  const newest = await newestBetween((await Promise.all(items.map((it) => addressesOf(ownerId, it.counterpart_email)))).flat());
+  return replies.find((d) => draftStatus(d.version, newest) === "stale")?.item_id ?? null;
+}
+
 /**
- * The morning list: everyone waiting on Alex, best first. The top `limit` come in full, with what Relay has ready; the rest
- * as one line each, so nobody waiting drops out of view. Then the people Alex is waiting on.
+ * The morning list as cards: everyone waiting on Alex, best first. The top `limit` come as cards (their ask, their newest
+ * email, Relay's drafts in full with a status: ready, stale or no draft, and flags such as gaps or dates gone by); the rest
+ * one line each, so nobody waiting drops out of view. Then the dropped emails and the people Alex is waiting on. Sized to
+ * be read in one go.
  */
-export async function chatInbox(ownerId: string, limit = 30) {
+export async function chatInbox(ownerId: string, limit = 15) {
+  const now = new Date();
   const view = await listWaiting(ownerId);
   const all = BANDS.flatMap((band) => view.bands[band].map((row) => ({ band, row })));
   const ranked = all.slice(0, limit);
   const waiting = await Promise.all(ranked.map(async ({ band, row }, i) => {
     const ids = [...new Set([...row.itemIds, ...row.reviewIds])];
     const [items, drafts, todos] = await Promise.all([itemsByIds(ids), draftsFor(ids), todosFor(ids)]);
+    const people = await Promise.all(items.map((it) => addressesOf(ownerId, it.counterpart_email)));
+    const newest = await newestBetween(people.flat());
+    const replies = drafts.filter((d) => d.kind === "reply");
+    const statuses = replies.map((d) => draftStatus(d.version, newest));
+    const status = !replies.length ? "no draft" : statuses.includes("stale") ? "stale" : "ready";
+    const flags = [...new Set(drafts.flatMap((d) => draftFlags(d.body, d.version, now)))];
+    const checks = await checksFor(drafts.map((d) => d.draft_id));
+    const newestTheirs = items.map((it) => it.last_message).filter((m) => m?.direction === "inbound")
+      .sort((a, b) => (b?.at ?? "").localeCompare(a?.at ?? ""))[0];
     return {
-      rank: i + 1, band, name: row.name, company: row.company, contact_type: row.contactType, tag: row.tag, why: row.why,
-      ask: row.ask, waited: row.waited, waiting_since: row.waitingSince, emails_waiting: row.emails,
-      emails: items.map((it) => ({
-        item_id: it.id, email: it.counterpart_email, subject: it.headline, summary: it.context, overdue_since: it.overdue_since,
-        newest: theirs(it),
+      rank: i + 1, band, name: row.name, company: row.company, contact_type: row.contactType, tag: row.tag,
+      ask: clip(row.ask, 160), waited: row.waited, item_ids: ids,
+      their_newest: newestTheirs ? { at: newestTheirs.at, text: clip(stripQuoted(newestTheirs.text ?? ""), 700) } : null,
+      status, flags,
+      drafts: drafts.map((d) => ({
+        draft_id: d.draft_id, version: d.version, kind: d.kind, from: d.from, to: d.to, cc: d.cc, subject: d.subject, body: clip(d.body, 2500),
+        // The second reader's notes on this exact version: must_fix blocks an "ok", to_verify are figures it couldn't trace.
+        checked: checks.has(d.draft_id), must_fix: checks.get(d.draft_id)?.must_fix ?? [], to_verify: checks.get(d.draft_id)?.to_verify ?? [],
       })),
-      drafts, todos,
+      todos: todos.map((t) => t.title),
     };
   }));
   // Emails that aged out while the sender was still waiting on an answer (the scan's done_reason "dropped"), newest
@@ -78,19 +127,17 @@ export async function chatInbox(ownerId: string, limit = 30) {
     `select id, counterpart_name, counterpart_email, headline, context, last_message, tab, status, waiting_since, mail_thread_id, overdue_since
        from relay_item where owner_id = $1::uuid and status = 'done' and done_reason = 'dropped' and updated_at > now() - interval '60 days'
       order by coalesce(waiting_since, updated_at) desc limit 40`, [ownerId])).filter((it) => !listed.has(it.id)).map((it) => ({
-    item_id: it.id, name: it.counterpart_name ?? it.counterpart_email, email: it.counterpart_email, subject: it.headline,
-    summary: it.context, waiting_since: it.waiting_since, newest: theirs(it),
+    item_id: it.id, name: it.counterpart_name ?? it.counterpart_email, subject: clip(it.headline, 120), waiting_since: it.waiting_since,
   }));
   const chase = (await listRelayItems(ownerId, "follow")).slice(0, 25).map((it) => ({
-    item_id: it.id, name: it.counterpart_name ?? it.counterpart_email, email: it.counterpart_email, subject: it.headline,
-    summary: it.context, waiting_since: it.waiting_since,
+    item_id: it.id, name: it.counterpart_name ?? it.counterpart_email, subject: clip(it.headline, 120), waiting_since: it.waiting_since,
   }));
   return {
-    counts: view.counts, shown: waiting.length,
+    counts: { ...view.counts, stale: waiting.filter((w) => w.status === "stale").length, no_draft: waiting.filter((w) => w.status === "no draft").length },
     waiting,
     also_waiting: all.slice(limit).map(({ band, row }, i) => ({
-      rank: limit + i + 1, band, name: row.name, company: row.company, ask: row.ask, waited: row.waited, tag: row.tag,
-      item_ids: [...new Set([...row.itemIds, ...row.reviewIds])], has_draft: row.hasDraft,
+      rank: limit + i + 1, band, name: row.name, ask: clip(row.ask, 120), waited: row.waited, has_draft: row.hasDraft,
+      item_ids: [...new Set([...row.itemIds, ...row.reviewIds])],
     })),
     dropped,
     waiting_on_them: chase,

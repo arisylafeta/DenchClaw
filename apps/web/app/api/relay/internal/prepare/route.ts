@@ -13,7 +13,9 @@ export async function POST(req: Request) {
   try {
     const [owner] = await queryPg<{ id: string }>("select id from crm_users where lower(email) = lower($1)", [RELAY_OWNER_EMAIL]);
     if (!owner) return Response.json({ error: "No Relay owner" }, { status: 404 });
-    return Response.json(await prepareDrafts(owner.id));
+    // ?per_run=N for the overnight run (default 6, at most 30).
+    const n = Number(new URL(req.url).searchParams.get("per_run"));
+    return Response.json(await prepareDrafts(owner.id, Number.isFinite(n) && n >= 1 ? Math.min(Math.round(n), 30) : undefined));
   } catch (error) {
     console.error("relay prepare", error);
     return Response.json({ error: error instanceof RelayError ? error.message : "Preparing drafts failed" }, { status: 500 });

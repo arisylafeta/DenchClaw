@@ -118,6 +118,10 @@ export type DeskState = {
   thread: DeskMessage[];
   /** The same person's other emails still waiting (other threads): one reply answers them all. */
   others?: { item_id: string; subject: string; at: string | null; text: string }[];
+  /** The latest emails between us and this person on other threads, either way and from any of our inboxes. */
+  history?: { at: string; direction: string; from: string | null; subject: string | null; text: string }[];
+  /** The latest WhatsApp messages with this person (chats linked to them in the CRM). */
+  whatsapp?: { at: string; direction: string; text: string }[];
   drafts: DeskDraft[];
   stock: DeskStock[];
   /** Alex's threads with the people this email depends on (the pack's supplier, whoever we asked): where a question to them goes. */
@@ -159,6 +163,12 @@ export function stateText(state: DeskState): string {
   const others = state.others?.length
     ? `\n\nTheir other emails still waiting, on other threads (answer them in this one reply too, and say so in a line):\n${state.others.map((o) => `--- ${o.at ?? ""} · Subject: ${o.subject}\n${o.text.slice(0, 2000)}`).join("\n\n")}`
     : "";
+  const history = state.history?.length
+    ? `\n\nThe latest between us and them on other threads, newest first (it may have moved on from this thread: never re-ask, re-offer or re-promise what is already there, and answer the conversation as it stands now):\n${state.history.map((h) => `--- ${h.at} · ${h.direction === "inbound" ? "From them" : `From us (${h.from})`} · Subject: ${h.subject ?? ""}\n${h.text.slice(0, 1200)}`).join("\n\n")}`
+    : "";
+  const whatsapp = state.whatsapp?.length
+    ? `\n\nWhatsApp with them, newest first (counts as part of the conversation):\n${state.whatsapp.map((w) => `--- ${w.at} · ${w.direction === "inbound" ? "Them" : "Us"}: ${w.text.slice(0, 600)}`).join("\n")}`
+    : "";
   const related = state.related?.length
     ? `\n\nAlex's threads with the people this email depends on (internal; what they say there never names or quotes them in this reply):\n${state.related.map(threadText).join("\n\n")}`
     : "";
@@ -166,7 +176,7 @@ export function stateText(state: DeskState): string {
     ? `\n\nCost on record for the pack in play (internal, never in an email to the buyer): ${state.costs.map((c) => `${c.label}${c.supplier ? ` from ${c.supplier}` : ""}: ${money(c)}${c.source ? ` (${c.source})` : ""}`).join("; ")}`
     : "";
   const listings = state.listings ? `\n\nPrepared listings (${state.listings.status}${state.listings.status === "ready" ? `: ${state.listings.listingCount} drafts made, the link is in the reply${state.listings.expiresAt ? `, valid until ${state.listings.expiresAt.slice(0, 10)}` : ""}` : state.listings.status === "proposed" ? ": waiting for Alex's approval on the card" : state.listings.status === "failed" ? `: ${state.listings.error ?? "failed"}` : ""}): ${state.listings.groups.map((g) => g.label).join("; ")}` : "";
-  return `${head}\n\nThe thread (newest first):\n${thread}${others}\n\nThe drafts:\n${drafts}\n\n${stock}${costs}${related}${listings}`;
+  return `${head}\n\nThe thread (newest first):\n${thread}${others}${history}${whatsapp}\n\nThe drafts:\n${drafts}\n\n${stock}${costs}${related}${listings}`;
 }
 
 /** One of Alex's threads with someone this email depends on, with the reply waiting there. */

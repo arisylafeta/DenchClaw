@@ -17,10 +17,12 @@ SHARED = ("relay_threads", "relay_call_slots", "crm_query", "marketplace_account
 READ = {"readOnlyHint": True}
 
 TOOLS: list[dict[str, Any]] = [
-    {"name": "relay_inbox", "description": "Alex's morning list from Relay: everyone waiting on a reply, most urgent first (band now/today/week/later, why, "
-     "how long, their newest email), the top ones in full with every draft Relay has ready for them (the reply and the emails that go with it, each with draft_id and "
-     "version) and open to-dos; everyone else waiting as one line each (also_waiting: never leave them out); emails that aged out while they still waited on an answer (dropped); then the people Alex is waiting on (waiting_on_them). Start here for 'what emails do I need to reply to'. Read only.",
-     "inputSchema": _schema({"limit": {"type": "integer", "description": "People to include, default 30."}}), "annotations": READ},
+    {"name": "relay_inbox", "description": "Alex's morning list from Relay, as cards: everyone waiting on a reply, most urgent first. The top ones "
+     "(default 15) come as cards: their ask and newest email, Relay's drafts in full (the reply and the emails that go with it, each with draft_id "
+     "and version), a status (ready, stale: the conversation moved on since it was drafted, or no draft), the checker's must_fix and to_verify notes per draft, and flags (gaps to fill, past dates, "
+     "attachments). Then everyone else waiting, one line each (also_waiting: never leave them out), emails that aged out while they still waited "
+     "(dropped), and the people Alex is waiting on (waiting_on_them). Start here for 'what emails do I need to reply to'. Read only.",
+     "inputSchema": _schema({"limit": {"type": "integer", "description": "Cards in full, default 15, at most 40."}}), "annotations": READ},
     {"name": "relay_email", "description": "One email in full by item_id (from relay_inbox or relay_person): the whole thread cleaned, Relay's drafts with "
      "versions, the stock that fits with Relay's prices, their other waiting emails, related threads with suppliers, and Alex's rules. Read only.",
      "inputSchema": _schema({"item_id": _S}, ["item_id"]), "annotations": READ},

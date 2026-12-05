@@ -195,6 +195,7 @@ export async function deskState(item: RelayItem, ownerId: string, asOf?: string)
       text: stripQuoted(m.body_text ?? "").slice(0, 4000), has_files: !!m.has_files,
     })),
     others: await otherEmails(item, ownerId, asOf),
+    ...(await personHistory(item, ownerId, asOf)),
     drafts,
     related,
     costs,
@@ -205,6 +206,36 @@ export async function deskState(item: RelayItem, ownerId: string, asOf?: string)
       relay_price: priced[i] ? { value: priced[i].value, basis: priced[i].basis, working: priced[i].working, warnings: priced[i].warnings } : null,
     })),
     rules: ctx.rules,
+  };
+}
+
+/**
+ * The conversation with this person outside this thread: their and our latest emails on other threads (any of our inboxes)
+ * and their WhatsApp chat, so a draft answers the conversation as it stands now, not as this thread left it.
+ */
+async function personHistory(item: RelayItem, ownerId: string, asOf?: string): Promise<Pick<DeskState, "history" | "whatsapp">> {
+  const addresses = await addressesOf(ownerId, item.counterpart_email);
+  if (!addresses.length) return {};
+  const until = asOf ?? new Date().toISOString();
+  const mail = await queryPg<{ at: string; direction: string; from_email: string | null; subject: string | null; body_text: string | null }>(
+    `select coalesce(sent_at, accepted_at, created_at)::text as at, direction, from_email, subject, left(body_text, 4000) as body_text
+       from mail_message
+      where state in ('accepted', 'received', 'frozen') and thread_id is distinct from $2
+        and coalesce(sent_at, accepted_at, created_at) > now() - interval '45 days' and coalesce(sent_at, accepted_at, created_at) <= $3::timestamptz
+        and (lower(from_email) = any($1) or exists (select 1 from unnest(coalesce(to_emails, '{}') || coalesce(cc_emails, '{}')) a where lower(a) = any($1)))
+      order by coalesce(sent_at, accepted_at, created_at) desc limit 6`, [addresses, item.mail_thread_id, until]);
+  const whatsapp = await queryPg<{ at: string; direction: string; body: string | null }>(
+    `select m.occurred_at::text as at, m.direction, left(m.body, 1000) as body
+       from whatsapp_message m
+       join whatsapp_thread_member tm on tm.thread_id = m.thread_id
+       join whatsapp_identity_link l on l.identity_id = tm.identity_id and (l.valid_to is null or l.valid_to > now())
+       join crm_people p on p.id = l.person_id
+      where lower(p.email) = any($1) and m.deleted_at is null and coalesce(m.body, '') <> ''
+        and m.occurred_at > now() - interval '45 days' and m.occurred_at <= $2::timestamptz
+      order by m.occurred_at desc limit 10`, [addresses, until]).catch(() => []);
+  return {
+    history: mail.map((m) => ({ at: m.at, direction: m.direction, from: m.from_email, subject: m.subject, text: stripQuoted(m.body_text ?? "") })),
+    whatsapp: whatsapp.map((w) => ({ at: w.at, direction: w.direction, text: w.body ?? "" })),
   };
 }
 
@@ -236,7 +267,7 @@ export async function chatTool(tool: ChatTool, raw: unknown): Promise<string> {
   const a = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   switch (tool) {
     case "relay_inbox": {
-      const limit = typeof a.limit === "number" && a.limit >= 1 ? Math.min(Math.round(a.limit), 60) : 30;
+      const limit = typeof a.limit === "number" && a.limit >= 1 ? Math.min(Math.round(a.limit), 40) : 15;
       return JSON.stringify(await chatInbox(ownerId, limit));
     }
     case "relay_email": {

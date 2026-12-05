@@ -4,6 +4,7 @@ import { listWaiting } from "./relay-rank";
 import { draftFromNote, RelayError } from "./relay";
 import { startDesk, waitForDesk } from "./relay-desk";
 import { queryPg } from "./postgres";
+import { staleReply } from "./relay-chat";
 
 /** How many replies one run writes, how many desk turns run at once, and when it stops starting new ones, so a run ends
  * well before the next. */
@@ -13,30 +14,38 @@ const RUN_BUDGET_MS = 12 * 60_000;
 
 export type PrepareResult = { drafted: { itemId: string; name: string }[]; failed: { itemId: string; name: string; why: string }[]; skipped: number };
 
-type Row = { openId: string; name: string };
+type Row = { openId: string; name: string; redraft?: boolean };
 
 /**
- * Writes Relay's first reply, ahead of time, for the people at the top of "Waiting on you" (Now and Today) who have none,
- * so the email opens with a draft and Relay's prices in. Never sends. Each reply is a desk turn in mode "ahead" (the
+ * Writes Relay's reply, ahead of time, for the people at the top of "Waiting on you" (Now and Today) who have none, or
+ * whose draft is stale (they or we wrote since it was made), so the morning list opens with current drafts and Relay's
+ * prices in. A stale draft is rewritten in place. Never sends. Each reply is a desk turn in mode "ahead" (the
  * email's own Claude Code session, which looks up what a good reply needs), best first, at most AT_ONCE at a time. When the
- * desk can't start, the one-shot draft is the fallback. An email with an unsent draft, a running job or a desk turn is
- * left alone.
+ * desk can't start, the one-shot draft is the fallback. An email with a current unsent draft, a running job or a desk turn
+ * is left alone. perRun: how many to write (more on the overnight run).
  */
-export async function prepareDrafts(ownerId: string): Promise<PrepareResult> {
+export async function prepareDrafts(ownerId: string, perRun = PER_RUN): Promise<PrepareResult> {
   const started = Date.now();
   const view = await listWaiting(ownerId);
-  const rows: Row[] = [...view.bands.now, ...view.bands.today].filter((r) => !r.hasDraft);
+  const top = [...view.bands.now, ...view.bands.today];
+  const rows: Row[] = [];
+  for (const r of top) {
+    if (!r.hasDraft) { rows.push({ openId: r.openId, name: r.name }); continue; }
+    const stale = await staleReply(ownerId, [...new Set([...r.itemIds, ...r.reviewIds])]);
+    if (stale) rows.push({ openId: stale, name: r.name, redraft: true });
+  }
   const ids = rows.map((r) => r.openId);
   const busy = new Set((await queryPg<{ id: string }>(
     `select i.id from relay_item i where i.id = any($1) and (
-       exists (select 1 from relay_draft d where d.item_id = i.id and d.state in ('draft', 'gmail'))
+       exists (select 1 from relay_draft d where d.item_id = i.id and d.state in ('draft', 'gmail') and not (i.id = any($2)))
        or exists (select 1 from relay_job j where j.item_id = i.id and j.status in ('queued', 'running', 'ready', 'finalising'))
-       or exists (select 1 from relay_desk_run r where r.item_id = i.id and r.status in ('queued', 'running', 'stopping')))`, [ids])).map((r) => r.id));
+       or exists (select 1 from relay_desk_run r where r.item_id = i.id and r.status in ('queued', 'running', 'stopping')))`,
+    [ids, rows.filter((r) => r.redraft).map((r) => r.openId)])).map((r) => r.id));
   const result: PrepareResult = { drafted: [], failed: [], skipped: 0 };
   const queue = rows.filter((r) => {
     if (busy.has(r.openId)) { result.skipped++; return false; }
     return true;
-  }).slice(0, PER_RUN);
+  }).slice(0, perRun);
 
   const draftOne = async (row: Row) => {
     try {
