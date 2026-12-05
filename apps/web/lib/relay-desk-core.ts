@@ -207,10 +207,22 @@ const MODE_INSTRUCTIONS: Record<DeskMode, string> = {
   chat: `This turn: Alex is talking to you in Relay's chat about this email. Do exactly what he asks, as in his Emails - Drafting conversation: read what you need, change the drafts with the relay_* tools, and answer him briefly.`,
 };
 
+/** How a fix-up turn's note starts: the checker (relay_check_drafts.py) found problems in the reply Relay wrote. */
+export const FIX_NOTE = "A second reader checked the reply you have ready for this email";
+
+/** The fix-up turn's note: correct exactly what the checker found, in place, and nothing else. */
+export function fixNote(mustFix: string[]): string {
+  return `${FIX_NOTE} and found these problems:\n${mustFix.map((m) => m.trim()).filter(Boolean).map((m) => `- ${m}`).join("\n")}\n\n`
+    + "Check each against the thread, your other threads with them, WhatsApp and the CRM. Fix the ones that are real in the existing draft with "
+    + "relay_update_draft (and in the emails that go with it, if they share the problem), and leave everything else as it is. Don't write a new reply. "
+    + "Where only Alex knows the answer, leave a [BLANK: …]. If a point is wrong, ignore it. Then say in one line what you changed.";
+}
+
 /** The prompt for one turn (claude -p): the brief carries everything else. */
 export function deskPrompt(mode: DeskMode, text: string): string {
   if (mode === "chat") return text.trim();
   const note = text.trim();
+  if (note.startsWith(FIX_NOTE)) return note;
   return `Write the first reply to this email.${note ? `\n\nAlex's note: ${note}` : ""}`;
 }
 

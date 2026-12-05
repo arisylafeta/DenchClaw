@@ -3,6 +3,7 @@ import {
   buildBrief, cappedSql, checkReadOnlySql, claudeSessionCommand, deskPrompt, matchesQuery, MODE_TIMEOUT, readDeskArgs, rowsAnswer, stateText, staleAfterSeconds,
   type DeskState,
 } from "./relay-desk-core";
+import { fixNote } from "./relay-desk-core";
 
 const STATE: DeskState = {
   item: {
@@ -211,5 +212,17 @@ describe("marketplace search words", () => {
     const own = buildBrief({ mode: "quick", state: STATE, rules: [], voice: null, now: new Date("2026-11-22T09:00:00Z") });
     expect(own).not.toContain("team inbox");
     expect(own).toContain('"Alex" on its own line');
+  });
+});
+
+describe("fix-up turn", () => {
+  it("gives the writer the checker's list and asks for an in-place fix, not a new reply", () => {
+    const note = fixNote(["Quotes €3,500 to a supplier", " "]);
+    const prompt = deskPrompt("ahead", note);
+    expect(prompt).toBe(note.trim());
+    expect(prompt).toContain("- Quotes €3,500 to a supplier");
+    expect(prompt).toContain("relay_update_draft");
+    expect(prompt).not.toContain("Write the first reply");
+    expect(deskPrompt("ahead", "")).toBe("Write the first reply to this email.");
   });
 });

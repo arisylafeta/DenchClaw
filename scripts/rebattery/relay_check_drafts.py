@@ -7,10 +7,12 @@ different model from the writer (Sonnet; the writer is Opus) what a careful read
 would embarrass Alex or harm the deal (must_fix), and figures it can't trace in the sources (to_verify). The
 result is saved on the draft (relay_draft.checks, for that version only) and shows on its card in the morning list.
 
-  relay_check_drafts.py [--apply] [--limit 15] [--item ITEM_ID]
+  relay_check_drafts.py [--apply] [--fix] [--limit 15] [--item ITEM_ID]
 
 Without --apply nothing is written; the findings are printed. Reads the CRM through its internal chat tools; writes only
-relay_draft.checks and checked_version.
+relay_draft.checks and checked_version. With --fix (needs --apply), each draft with must_fix problems gets one fix-up
+turn by the writer (the CRM's /api/relay/internal/fixup: only drafts Relay wrote and Alex hasn't edited), and the new
+version is checked again. Once per draft per run, so it never loops.
 """
 from __future__ import annotations
 
@@ -26,7 +28,7 @@ import psycopg2  # noqa: E402
 import psycopg2.extras  # noqa: E402
 
 import relay_model  # noqa: E402
-from relay_desk_mcp import CRM_URL, http_post, read_secret  # noqa: E402
+from relay_desk_mcp import CRM_URL, TOOL_TIMEOUT, http_post, read_secret  # noqa: E402
 
 DSN = "host=/var/run/postgresql dbname=denchclaw"
 OWNER = "alex@rebattery.io"
@@ -63,6 +65,41 @@ Return JSON only:
 {{"must_fix": ["each problem above, under 15 words, at most 4, most serious first"],
  "to_verify": ["each figure or fact not found in the context, under 12 words, at most 3"]}}
 Empty lists when fine."""
+
+
+def fix_and_recheck(cur, flagged: list[dict], post, today: str) -> list[dict]:
+    """One fix-up turn per flagged draft (two at a time), then a fresh check of each new version. Returns what happened."""
+    def fix(d):
+        status, answer = post(f"{CRM_URL}/api/relay/internal/fixup",
+                              {"draft_id": d["id"], "version": d["version"], "must_fix": d["checks"]["must_fix"]}, 600)
+        return d, answer if status == 200 else {"outcome": "failed", "why": answer.get("error") or str(status)}
+    out = []
+    with ThreadPoolExecutor(2) as pool:
+        fixed = list(pool.map(fix, flagged))
+    for d, answer in fixed:
+        out.append({"draft_id": d["id"], "item_id": d["item_id"], **{k: answer.get(k) for k in ("outcome", "why")}})
+        if answer.get("outcome") != "fixed":
+            continue
+        cur.execute("""select d.id, d.item_id, m.updated_at::text as version, m.body_text, m.to_emails, m.subject
+                         from relay_draft d join mail_message m on m.id = d.mail_message_id where d.id = %s""", (d["id"],))
+        new = cur.fetchone()
+        if not new:
+            continue
+        new = dict(new)
+        try:
+            checks = check_one(new, post, today)
+        except Exception as exc:  # the fixed draft stays unchecked; the next run reads it
+            out[-1]["why"] = f"re-check failed: {str(exc)[:150]}"
+            continue
+        save(cur, new, {**checks, "fixed": d["checks"]["must_fix"]})
+        out[-1]["after"] = checks
+    return out
+
+
+def save(cur, draft: dict, checks: dict) -> None:
+    import datetime as dt
+    cur.execute("update relay_draft set checks = %s, checked_version = %s where id = %s",
+                (json.dumps({**checks, "model": CHECKER_MODEL, "at": dt.datetime.now(dt.timezone.utc).isoformat()}), draft["version"], draft["id"]))
 
 
 def drafts_to_check(cur, limit: int, item: str | None) -> list[dict]:
@@ -105,11 +142,12 @@ def main(argv=None) -> int:
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--limit", type=int, default=15)
     ap.add_argument("--item")
+    ap.add_argument("--fix", action="store_true", help="one fix-up turn per flagged draft, then check it again (needs --apply)")
     args = ap.parse_args(argv)
     import datetime as dt
     today = dt.date.today().isoformat()
     secret = read_secret()
-    post = lambda url, body: http_post(url, body, secret)  # noqa: E731
+    post = lambda url, body, timeout=None: http_post(url, body, secret, timeout or TOOL_TIMEOUT)  # noqa: E731
     conn = psycopg2.connect(DSN)
     cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
     drafts = drafts_to_check(cur, args.limit, args.item)
@@ -128,12 +166,17 @@ def main(argv=None) -> int:
                 continue
             results.append({"draft_id": d["id"], "item_id": d["item_id"], **checks})
             if args.apply:
-                cur.execute("update relay_draft set checks = %s, checked_version = %s where id = %s",
-                            (json.dumps({**checks, "model": CHECKER_MODEL, "at": dt.datetime.now(dt.timezone.utc).isoformat()}), d["version"], d["id"]))
+                save(cur, d, checks)
+                d["checks"] = checks
     if args.apply:
         conn.commit()
-    print(json.dumps({"checked": len(results), "flagged": sum(r["verdict"] == "check" for r in results), "errors": errors, "results": results},
-                     ensure_ascii=False))
+    fixes = []
+    if args.fix and args.apply:
+        flagged = [d for d in drafts if d.get("checks", {}).get("verdict") == "check"]
+        fixes = fix_and_recheck(cur, flagged, post, today)
+        conn.commit()
+    print(json.dumps({"checked": len(results), "flagged": sum(r["verdict"] == "check" for r in results), "errors": errors, "results": results,
+                      "fixes": fixes}, ensure_ascii=False))
     return 0
 
 
