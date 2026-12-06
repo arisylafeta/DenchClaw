@@ -1,0 +1,40 @@
+import { describe, expect, it } from "vitest";
+import { approvalProblems, MAX_CHAT_SEND, parseLondonTime, sendProblems } from "./relay-chat-act-core";
+
+const same = (a: string, b: string) => a === b;
+
+describe("ok (approve)", () => {
+  const clean = { label: "The reply", wrong: [], gaps: [], hasRecipient: true };
+  it("approves a clean draft", () => expect(approvalProblems([clean], false)).toEqual([]));
+  it("never approves a gap or a missing recipient, even ok anyway", () => {
+    const out = approvalProblems([{ ...clean, gaps: ["Alex's WhatsApp number"] }, { ...clean, label: "The email to rick@x.co.uk", hasRecipient: false }], true);
+    expect(out.join(" ")).toMatch(/gap to fill: Alex's WhatsApp number.*has no recipient/);
+  });
+  it("refuses what is wrong unless Alex says ok anyway", () => {
+    const wrong = { ...clean, wrong: ["Asks for a price he already gave"] };
+    expect(approvalProblems([wrong], false)[0]).toMatch(/marked wrong: Asks for a price he already gave\. Fix it, or say "ok anyway"/);
+    expect(approvalProblems([wrong], true)).toEqual([]);
+  });
+});
+
+describe("send", () => {
+  const ok = { label: "The reply", version: "v2", approved: "v2", wrongNow: [], override: null };
+  it("sends an approved draft that hasn't changed", () => expect(sendProblems([ok], same)).toEqual([]));
+  it("refuses unapproved, changed, and newly wrong drafts", () => {
+    expect(sendProblems([{ ...ok, approved: null }], same)).toEqual(["The reply isn't approved."]);
+    expect(sendProblems([{ ...ok, approved: "v1" }], same)).toEqual(["The reply changed since you approved it."]);
+    expect(sendProblems([{ ...ok, wrongNow: ["Past date"] }], same)).toEqual(["The reply is marked wrong: Past date."]);
+    expect(sendProblems([{ ...ok, wrongNow: ["Past date"], override: "ok anyway: he knows" }], same)).toEqual([]);
+  });
+  it("caps one send at 15 emails", () => expect(MAX_CHAT_SEND).toBe(15));
+});
+
+describe("times Alex gives", () => {
+  it("reads London wall-clock times, dates and ISO times", () => {
+    expect(parseLondonTime("2026-12-08 09:00")?.toISOString()).toBe("2026-12-08T09:00:00.000Z"); // GMT in December
+    expect(parseLondonTime("2026-07-08 09:00")?.toISOString()).toBe("2026-07-08T08:00:00.000Z"); // BST
+    expect(parseLondonTime("2026-12-10")?.toISOString()).toBe("2026-12-10T08:00:00.000Z");
+    expect(parseLondonTime("2026-12-08T09:00:00Z")?.toISOString()).toBe("2026-12-08T09:00:00.000Z");
+    expect(parseLondonTime("Tuesday")).toBeNull();
+  });
+});

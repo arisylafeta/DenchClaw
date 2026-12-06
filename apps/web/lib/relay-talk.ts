@@ -395,8 +395,19 @@ export type SendOutcome = { draftId: string; title: string; outcome: "queued" | 
  * is checked first (the version Alex saw, a recipient, no gap, no leak, a usable time) and nothing goes if any fails.
  * Each send then goes through the normal path, which checks the gap and the leak again.
  */
-export async function sendWithLinked(itemId: string, owner: { id: string; email: string }, updatedAtByDraft: Record<string, string>): Promise<{ results: SendOutcome[]; drafts: TalkDraft[] }> {
+/**
+ * opts (Alex's Claude chat): holdSeconds, how long Undo lasts on an email sent now; at, send the reply and the emails that
+ * go with it at that time instead (each linked email with its own time keeps it); unlessReply, and only if they haven't
+ * written by then.
+ */
+export type SendOpts = { holdSeconds?: number; at?: Date; unlessReply?: boolean };
+
+export async function sendWithLinked(itemId: string, owner: { id: string; email: string }, updatedAtByDraft: Record<string, string>, opts: SendOpts = {}): Promise<{ results: SendOutcome[]; drafts: TalkDraft[] }> {
   const item = await ownItem(itemId, owner.id);
+  if (opts.at) {
+    const problem = sendAtProblem(opts.at);
+    if (problem) throw new RelayError(400, `Nothing was sent. ${problem}`);
+  }
   const [rows, stock] = await Promise.all([draftRows(itemId), stockFits(itemId, owner.id)]);
   const signatures = await identitySignatures();
   const open = rows.filter((r) => r.mail_message_id && !isSent(r));
@@ -424,10 +435,19 @@ export async function sendWithLinked(itemId: string, owner: { id: string; email:
   if (problems.length) throw new RelayError(409, `Nothing was sent. ${problems.join(" ")}`);
 
   const results: SendOutcome[] = [];
+  const unlessOf = (r: TalkRow): UnlessReply => ({
+    threads: [...new Set([r.thread_id, item.mail_thread_id].filter((t): t is string => !!t))],
+    from: [...new Set([...r.to_emails, ...(r.thread_id && r.thread_id === item.mail_thread_id && item.counterpart_email ? [item.counterpart_email] : [])].map((a) => a.toLowerCase()))],
+  });
   // The reply first: if it can't go, none of the linked emails do.
   if (primary) {
-    const held = await queueSend(primary.id, owner, updatedAtByDraft[primary.id]);
-    results.push({ draftId: primary.id, title: primary.title, outcome: "queued", at: held.at });
+    if (opts.at) {
+      const scheduled = await scheduleSend(primary.id, owner, updatedAtByDraft[primary.id], opts.at, { unlessReply: opts.unlessReply ? unlessOf(primary) : null });
+      results.push({ draftId: primary.id, title: primary.title, outcome: "scheduled", at: scheduled.at });
+    } else {
+      const held = await queueSend(primary.id, owner, updatedAtByDraft[primary.id], undefined, opts.holdSeconds);
+      results.push({ draftId: primary.id, title: primary.title, outcome: "queued", at: held.at });
+    }
   }
   for (const r of linked) {
     try {
@@ -438,14 +458,14 @@ export async function sendWithLinked(itemId: string, owner: { id: string; email:
            where not exists (select 1 from relay_todo where item_id = $1 and title = $3 and state in ('suggested', 'accepted')) returning id`, [itemId, owner.id, title]);
         if (todo) await acceptTodo(todo.id, owner);
         results.push({ draftId: r.id, title: r.title, outcome: "todo" });
+      } else if (r.send_mode === "with_reply" && opts.at) {
+        const scheduled = await scheduleSend(r.id, owner, updatedAtByDraft[r.id], opts.at, { unlessReply: opts.unlessReply ? unlessOf(r) : null });
+        results.push({ draftId: r.id, title: r.title, outcome: "scheduled", at: scheduled.at });
       } else if (r.send_mode === "with_reply") {
-        const held = await queueSend(r.id, owner, updatedAtByDraft[r.id]);
+        const held = await queueSend(r.id, owner, updatedAtByDraft[r.id], undefined, opts.holdSeconds);
         results.push({ draftId: r.id, title: r.title, outcome: "queued", at: held.at });
       } else {
-        const unless: UnlessReply | null = r.send_mode === "unless_reply" ? {
-          threads: [...new Set([r.thread_id, item.mail_thread_id].filter((t): t is string => !!t))],
-          from: [...new Set([...r.to_emails, ...(r.thread_id && r.thread_id === item.mail_thread_id && item.counterpart_email ? [item.counterpart_email] : [])].map((a) => a.toLowerCase()))],
-        } : null;
+        const unless: UnlessReply | null = r.send_mode === "unless_reply" ? unlessOf(r) : null;
         const scheduled = await scheduleSend(r.id, owner, updatedAtByDraft[r.id], new Date(r.send_at!), { unlessReply: unless });
         results.push({ draftId: r.id, title: r.title, outcome: "scheduled", at: scheduled.at });
       }

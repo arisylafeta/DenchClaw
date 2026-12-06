@@ -12,16 +12,25 @@ def server(answer=(200, {"text": "ok"})):
     return rc.ChatServer(post, crm_url="http://crm"), calls
 
 
-def test_lists_the_chat_tools_and_the_shared_look_ups_only():
+def test_lists_the_chat_tools_the_shared_look_ups_and_the_actions():
     s, _ = server()
     names = [t["name"] for t in s.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]]
     assert names[:3] == ["relay_inbox", "relay_email", "relay_person"]
-    assert set(names[3:]) == set(rc.SHARED)
-    assert not {"relay_write_reply", "relay_update_draft", "relay_add_email"} & set(names)  # nothing that writes
+    assert set(names[3:]) == set(rc.SHARED) | rc.ACT_NAMES
+    assert not {"relay_write_reply", "relay_update_draft", "relay_add_email"} & set(names)  # the desk's writing tools stay the desk's
 
 
-def test_every_chat_tool_is_read_only():
-    assert all(t.get("annotations", {}).get("readOnlyHint") for t in rc.TOOLS)
+def test_reading_tools_are_read_only_and_only_the_sending_tools_are_marked_as_sending():
+    reading = [t for t in rc.TOOLS if t["name"] not in rc.ACT_NAMES]
+    assert all(t["annotations"]["readOnlyHint"] for t in reading)
+    sending = {t["name"] for t in rc.ACT_TOOLS if t["annotations"].get("destructiveHint")}
+    assert sending == {"relay_send", "relay_schedule", "relay_stop"}
+
+
+def test_actions_go_to_the_act_endpoint():
+    s, calls = server()
+    s.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "relay_send", "arguments": {"dry_run": True}}})
+    assert calls == [("http://crm/api/relay/internal/chat/act/relay_send", {"args": {"dry_run": True}})]
 
 
 def test_calls_go_to_the_chat_endpoint_with_args_only():

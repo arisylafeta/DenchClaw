@@ -1138,9 +1138,10 @@ async function pinSend(draftId: string, owner: { id: string; email: string }, up
  * outcome on the message. The timer only makes the send prompt: if this process restarts meanwhile, the every-minute
  * scheduled-send cron sends it. Nothing here can kill a send half way.
  */
-export async function queueSend(draftId: string, owner: { id: string; email: string }, updatedAt: string, seen?: SeenFill[]): Promise<{ at: string; updated_at: string }> {
-  const held = await pinSend(draftId, owner, updatedAt, new Date(Date.now() + UNDO_SEND_SECONDS * 1000), true, { seen });
-  setTimeout(() => spawn("/usr/bin/python3", [SEND_RUNNER, "--due"], { detached: true, stdio: "ignore" }).unref(), UNDO_SEND_SECONDS * 1000 + 500).unref();
+export async function queueSend(draftId: string, owner: { id: string; email: string }, updatedAt: string, seen?: SeenFill[], holdSeconds = UNDO_SEND_SECONDS): Promise<{ at: string; updated_at: string }> {
+  // holdSeconds: how long Undo lasts. A send from Alex's Claude chat holds two minutes ("stop" there cancels it).
+  const held = await pinSend(draftId, owner, updatedAt, new Date(Date.now() + holdSeconds * 1000), true, { seen });
+  setTimeout(() => spawn("/usr/bin/python3", [SEND_RUNNER, "--due"], { detached: true, stdio: "ignore" }).unref(), holdSeconds * 1000 + 500).unref();
   return held;
 }
 

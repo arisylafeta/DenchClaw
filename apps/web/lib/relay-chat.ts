@@ -72,6 +72,16 @@ async function checksFor(draftIds: string[]): Promise<Map<string, { must_fix: st
   }]));
 }
 
+/** The drafts Alex approved in his Claude chat ("ok") on the version they still have. */
+async function approvedFor(draftIds: string[]): Promise<Set<string>> {
+  if (!draftIds.length) return new Set();
+  const rows = await queryPg<{ id: string }>(
+    `select d.id from relay_draft d join mail_message m on m.id = d.mail_message_id
+      where d.id = any($1) and d.approved_version is not null and date_trunc('milliseconds', d.approved_version::timestamptz) = date_trunc('milliseconds', m.updated_at)`,
+    [draftIds]).catch(() => []);
+  return new Set(rows.map((r) => r.id));
+}
+
 async function todosFor(itemIds: string[]) {
   if (!itemIds.length) return [];
   return queryPg<{ id: string; item_id: string; title: string; detail: string | null; kind: string; state: string }>(
@@ -107,14 +117,14 @@ export async function chatInbox(ownerId: string, limit = 15) {
     const replies = drafts.filter((d) => d.kind === "reply");
     const statuses = replies.map((d) => draftStatus(d.version, newest));
     const status = !replies.length ? "no draft" : statuses.includes("stale") ? "stale" : "ready";
-    const checks = await checksFor(drafts.map((d) => d.draft_id));
+    const [checks, approved] = await Promise.all([checksFor(drafts.map((d) => d.draft_id)), approvedFor(drafts.map((d) => d.draft_id))]);
     const cards = drafts.map((d) => {
       const c = checks.get(d.draft_id);
       return {
         draft_id: d.draft_id, version: d.version, kind: d.kind, from: d.from, to: d.to, cc: d.cc, subject: d.subject, body: clip(d.body, 2500),
         // Three kinds of note on this exact version: wrong (the checker's, shown by the context, plus what code finds) blocks
         // an "ok"; needs_you are the gaps only Alex can fill; check are figures it couldn't trace and its doubts.
-        checked: checks.has(d.draft_id),
+        checked: checks.has(d.draft_id), approved: approved.has(d.draft_id),
         wrong: [...draftFlags(d.body, d.version, now), ...(c?.must_fix ?? [])],
         needs_you: draftGaps(d.body).needsYou,
         check: [...draftChecks(d.body, now), ...(c?.to_verify ?? [])],

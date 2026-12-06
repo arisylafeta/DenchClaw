@@ -3,8 +3,11 @@
 
 Registered in Alex's Claude Code settings (/root/.claude-alex/.claude.json, user scope), so every Claude Code chat on this
 machine can ask Relay who is waiting, read one email or person in full, and use Relay's look-ups (prices, call times,
-marketplace, CRM). Every tool is a POST to the CRM's /api/relay/internal/chat/tools/<tool> with the internal secret (read
-from its 0600 file). Read only: nothing here drafts, writes or sends. The desk's own server is relay_desk_mcp.py.
+marketplace, CRM), and act on his word: approve ("ok"), edit, leave out, done, snooze, send, send later and stop. Reading
+tools POST to the CRM's /api/relay/internal/chat/tools/<tool>, acting tools to /api/relay/internal/chat/act/<tool>, with the
+internal secret (read from its 0600 file). Sending only sends drafts Alex approved on the version they still have, through
+Relay's own send and its checks, held two minutes; Alex's Claude settings ask before relay_send, relay_schedule and
+relay_stop run. The desk's own server is relay_desk_mcp.py.
 """
 from __future__ import annotations
 
@@ -15,6 +18,38 @@ from relay_desk_mcp import CRM_URL, TOOLS as DESK_TOOLS, Server, _S, _schema, ht
 
 SHARED = ("relay_threads", "relay_call_slots", "crm_query", "marketplace_account", "marketplace_listings", "marketplace_deal", "penny_price")
 READ = {"readOnlyHint": True}
+CHANGE = {"readOnlyHint": False, "destructiveHint": False}
+SENDS = {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True}
+_DRY = {"type": "boolean", "description": "True to try it: says what would happen and changes nothing."}
+_ITEM = {"type": "string", "description": "The email's item_id, from relay_inbox or relay_person."}
+
+ACT_TOOLS: list[dict[str, Any]] = [
+    {"name": "relay_approve", "description": "Alex said \"ok\" to an email: approves the reply and the emails that go with it, exactly as they are now. "
+     "Refused (with the reason) when a draft still has a gap, has no recipient, or is marked wrong; pass anyway (his reason) only when he says "
+     "\"ok anyway\". Any later change drops the approval. Nothing is sent.",
+     "inputSchema": _schema({"item_id": _ITEM, "anyway": {"type": "string", "description": "Only when Alex says \"ok anyway\": his words."}, "dry_run": _DRY}, ["item_id"]), "annotations": CHANGE},
+    {"name": "relay_unapprove", "description": "Takes back an approval on an email.", "inputSchema": _schema({"item_id": _ITEM}, ["item_id"]), "annotations": CHANGE},
+    {"name": "relay_edit", "description": "Changes a draft as Alex asks. replace {from, to} with draft_id swaps his exact words in (no AI). instruction hands "
+     "his request to Relay's writer (Opus), which changes the drafts in place; the checker then reads them again and the new drafts come back. Either "
+     "way the approval drops: show him the result and ask for \"ok\" again. Nothing is sent.",
+     "inputSchema": _schema({"item_id": _ITEM, "draft_id": _S, "replace": {"type": "object", "properties": {"from": _S, "to": _S}},
+                             "instruction": _S, "dry_run": _DRY}, ["item_id"]), "annotations": CHANGE},
+    {"name": "relay_skip", "description": "Leaves out one email that goes with the reply (a supplier or partner email) by its draft_id. To leave the whole email, use relay_done.",
+     "inputSchema": _schema({"draft_id": _S}, ["draft_id"]), "annotations": CHANGE},
+    {"name": "relay_done", "description": "Marks an email done in Relay (Alex dealt with it, or it needs nothing).", "inputSchema": _schema({"item_id": _ITEM}, ["item_id"]), "annotations": CHANGE},
+    {"name": "relay_snooze", "description": "Takes an email off the list until a time: until as 2026-12-10 (8:00 London) or 2026-12-10 14:00 (London).",
+     "inputSchema": _schema({"item_id": _ITEM, "until": _S}, ["item_id", "until"]), "annotations": CHANGE},
+    {"name": "relay_send", "description": "SENDS EMAIL as Alex. Only when he says \"send\". Sends every approved email (or the item_ids named), each reply "
+     "with the emails that go with it, through Relay's checks; anything not approved, changed since, or marked wrong is refused and named. Each send "
+     "waits two minutes before it goes: relay_stop cancels it. At most 15 emails at once. Run it with dry_run first and show Alex the list.",
+     "inputSchema": _schema({"item_ids": {"type": "array", "items": _S}, "dry_run": _DRY}), "annotations": SENDS},
+    {"name": "relay_schedule", "description": "SENDS EMAIL LATER as Alex: the approved email at a time (2026-12-08 09:00, London), and with unless_reply only "
+     "if they haven't written by then. Same checks as relay_send.",
+     "inputSchema": _schema({"item_id": _ITEM, "at": _S, "unless_reply": {"type": "boolean"}, "dry_run": _DRY}, ["item_id", "at"]), "annotations": SENDS},
+    {"name": "relay_stop", "description": "Stops every send still waiting on an email (sent from the chat in the last two minutes, or scheduled).",
+     "inputSchema": _schema({"item_id": _ITEM}, ["item_id"]), "annotations": SENDS},
+]
+ACT_NAMES = {t["name"] for t in ACT_TOOLS}
 
 TOOLS: list[dict[str, Any]] = [
     {"name": "relay_inbox", "description": "Alex's morning list from Relay, as cards: everyone waiting on a reply, most urgent first. The top ones "
@@ -30,6 +65,7 @@ TOOLS: list[dict[str, Any]] = [
      "their emails in Relay (open first) and Alex's threads with them. Read only.",
      "inputSchema": _schema({"who": _S, "about": {**_S, "description": "Words it is about: a pack, a tag, a deal."}}, ["who"]), "annotations": READ},
     *[t for t in DESK_TOOLS if t["name"] in SHARED],
+    *ACT_TOOLS,
 ]
 
 
@@ -45,7 +81,8 @@ class ChatServer(Server):
         if name not in {t["name"] for t in self.tools}:
             return {"content": [{"type": "text", "text": f"Unknown tool {name}."}], "isError": True}
         try:
-            status, answer = self.post(f"{self.crm_url}/api/relay/internal/chat/tools/{name}", {"args": args if isinstance(args, dict) else {}})
+            kind = "act" if name in ACT_NAMES else "tools"
+            status, answer = self.post(f"{self.crm_url}/api/relay/internal/chat/{kind}/{name}", {"args": args if isinstance(args, dict) else {}})
         except (OSError, ValueError) as error:
             return {"content": [{"type": "text", "text": f"Couldn't reach Relay: {str(error)[:200]}"}], "isError": True}
         if status == 200 and isinstance(answer.get("text"), str):
