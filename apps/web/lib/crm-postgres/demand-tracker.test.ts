@@ -41,10 +41,12 @@ describe("want labels", () => {
       id: "x", ref: "W-1a2b", lane: "one_off", party: "NGC Hybrid", email: "a@b.co", summary: "e-NV200 40 kWh", quantity: "1",
       location: "UK", source_label: "Sourcing request", source_kind: "import", observed_on: "2026-11-26", status: "open",
       stage: "New", next_action: null, owner: "Alex", waiting_on: null, waiting_since: null, max_price: "2500",
-      price_currency: "GBP", price_unit: "pack", last_reply: null, live: 2, best: "e-NV200 40 kWh", covers: 1, needed: 1, checked_at: null,
+      price_currency: "GBP", price_unit: "pack", last_reply: null, last_heard: null, live: 2, best: "e-NV200 40 kWh", covers: 1, needed: 1, checked_at: null,
     };
     expect(toWant(base)).toMatchObject({ waiting_on: "us", waiting_since: "2026-11-26", stage: "New", budget: "£2,500", lane: "one_off" });
     expect(toWant({ ...base, last_reply: "2026-11-28" })).toMatchObject({ waiting_on: "them", waiting_since: "2026-11-28", stage: "Answered" });
+    // They wrote back after our reply: on us again, from then.
+    expect(toWant({ ...base, last_reply: "2026-11-28", last_heard: "2026-12-02" })).toMatchObject({ waiting_on: "us", waiting_since: "2026-12-02" });
     // A wait set by hand wins over the mail log.
     expect(toWant({ ...base, waiting_on: "them", waiting_since: "2026-12-01" })).toMatchObject({ waiting_on: "them", waiting_since: "2026-12-01" });
     expect(toWant({ ...base, lane: null })).toMatchObject({ lane: "bulk" });
@@ -147,6 +149,27 @@ describe.skipIf(!TEST_URL)("demand tracker on the database", () => {
     await pg.queryPg("update crm_demand_matches set status = 'declined' where demand_id = 'btd_dt_one' and match_key = 'listing:a'");
     const again = await tracker.checkWant("btd_dt_one");
     expect(again?.matches[0]).toMatchObject({ key: "listing:a", status: "declined", is_new: false });
+  });
+
+  it("checks never-checked wants in the background and reports new stock only for wants checked before", async () => {
+    ranked.rows = [row("listing:a")];
+    const first = await tracker.checkOpenWants("unchecked", 500);
+    expect(first.checked).toBeGreaterThanOrEqual(2);
+    expect(first.new_stock.filter((n) => n.wants === "Kona 64 kWh")).toEqual([]);
+    expect((await tracker.checkOpenWants("unchecked", 500)).checked).toBe(0);
+    ranked.rows = [row("listing:a"), row("stock:new-pack", { holds: "Kona 64 kWh packs · 6" })];
+    const daily = await tracker.checkOpenWants("all", 500);
+    expect(daily.new_stock.find((n) => n.wants === "Kona 64 kWh")?.items).toEqual(["Kona 64 kWh packs · 6"]);
+  });
+
+  it("writes a Monday digest from the same wants", async () => {
+    ranked.rows = [];
+    await tracker.checkWant("btd_dt_one");
+    const text = await tracker.demandDigest(new Date("2026-12-07T08:00:00Z"));
+    expect(text.split("\n")[0]).toMatch(/^Demand, week to Mon 7 Dec/);
+    expect(text).toMatch(/waiting on us\. Oldest: W-[0-9a-f]+ /);
+    expect(text).toMatch(/No match yet \(\d+\): .*Nissan Leaf 40 kWh/);
+    expect(text).toMatch(/Say a code in Claude/);
   });
 
   it("answers null for a want that does not exist", async () => {

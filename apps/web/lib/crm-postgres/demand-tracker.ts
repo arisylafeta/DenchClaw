@@ -75,31 +75,40 @@ type WantRow = {
   quantity: string | null; location: string | null; source_label: string | null; source_kind: string | null;
   observed_on: string | null; status: string; stage: string | null; next_action: string | null; owner: string | null;
   waiting_on: string | null; waiting_since: string | null; max_price: string | null; price_currency: string | null;
-  price_unit: string | null; last_reply: string | null; live: number; best: string | null; covers: number | null;
-  needed: number | null; checked_at: string | null;
+  price_unit: string | null; last_reply: string | null; last_heard: string | null; live: number; best: string | null;
+  covers: number | null; needed: number | null; checked_at: string | null;
 };
 
-// One pass over outbound mail for every open want's address: the last personal reply we sent them. Postmark receipts
-// are not in mail_message, so an automatic "we've got your request" never counts as an answer.
+// One pass over mail for every open want's address (the want's own, else its person's): the last personal email we sent
+// them and the last one they sent us. Postmark receipts are not in mail_message, so an automatic "we've got your
+// request" never counts as an answer.
 const WANTS_SQL = `
   with open_wants as (
-    select l.* from crm_bulk_listings l
+    select l.*, lower(coalesce(nullif(trim(l.email), ''), p.email)) as reach
+    from crm_bulk_listings l left join crm_people p on p.id = l.person_id
     where l.kind = 'demand' and l.status in ('open', 'qualifying') and ($1::text = 'all' or coalesce(l.lane, 'bulk') = $1)
-  ), replies as (
+  ), sent as (
     select lower(e) as email, max(m.sent_at) as last_reply
     from mail_message m cross join lateral unnest(m.to_emails) e
     where m.direction = 'outbound' and m.sent_at is not null
-      and lower(e) in (select lower(email) from open_wants where email is not null)
+      and lower(e) in (select reach from open_wants where reach is not null)
+    group by 1
+  ), heard as (
+    select lower(m.from_email) as email, max(coalesce(m.sent_at, m.created_at)) as last_heard
+    from mail_message m
+    where m.direction = 'inbound' and lower(m.from_email) in (select reach from open_wants where reach is not null)
     group by 1
   )
-  select w.id, w.ref, w.lane, w.party, w.email, w.summary, w.quantity, w.location, w.source_label, w.source_kind,
+  select w.id, w.ref, w.lane, w.party, coalesce(w.email, w.reach) as email, w.summary, w.quantity, w.location, w.source_label, w.source_kind,
     to_char(w.observed_on, 'YYYY-MM-DD') as observed_on, w.status, bulk_listing_stage(w.id) as stage, w.next_action,
     w.context->>'owner' as owner, w.waiting_on, to_char(w.waiting_since, 'YYYY-MM-DD') as waiting_since,
     w.spec->>'max_price' as max_price, w.spec->>'price_currency' as price_currency, w.spec->>'price_unit' as price_unit,
     case when r.last_reply >= coalesce(w.observed_on, w.created_at::date) then to_char(r.last_reply, 'YYYY-MM-DD') end as last_reply,
+    case when h.last_heard > r.last_reply then to_char(h.last_heard, 'YYYY-MM-DD') end as last_heard,
     coalesce(m.live, 0)::int as live, m.best, m.covers, m.needed, run.checked_at::text as checked_at
   from open_wants w
-  left join replies r on r.email = lower(w.email)
+  left join sent r on r.email = w.reach
+  left join heard h on h.email = w.reach
   left join lateral (
     select count(*) as live, (array_agg(label order by rank nulls last, first_seen))[1] as best,
       max(covers) as covers, max(needed) as needed
@@ -113,9 +122,11 @@ export function toWant(row: WantRow): Want {
   let waitingOn: Want["waiting_on"] = row.waiting_on === "us" || row.waiting_on === "them" ? row.waiting_on : null;
   let waitingSince = row.waiting_since;
   if (!waitingOn && row.status !== "closed") {
-    // Nobody set it by hand: a want with no personal reply since it was asked is waiting on us.
-    waitingOn = replied ? "them" : "us";
-    waitingSince = replied ? row.last_reply : row.observed_on;
+    // Nobody set it by hand. No personal reply since it was asked: on us since the ask. They wrote after our last
+    // reply: on us since then. Otherwise we answered last: on them.
+    if (!replied) { waitingOn = "us"; waitingSince = row.observed_on; }
+    else if (row.last_heard) { waitingOn = "us"; waitingSince = row.last_heard; }
+    else { waitingOn = "them"; waitingSince = row.last_reply; }
   }
   const price = row.max_price == null ? null : Number(row.max_price);
   return {
@@ -217,4 +228,79 @@ export async function checkWant(demandId: string): Promise<MatchCheck | null> {
      on conflict (demand_id) do update set checked_at = now(), found = excluded.found, added = excluded.added, gone = excluded.gone`,
     [demandId, rows.length, added, gone.length]);
   return savedMatches(demandId, start.at);
+}
+
+export type WantNews = { ref: string | null; buyer: string | null; wants: string; items: string[] };
+export type BatchCheck = { checked: number; left: number; new_stock: WantNews[]; errors: string[] };
+
+/**
+ * The background matcher (scheduled, no model): checks open wants, never-checked first and then the longest since their
+ * last check, until the time budget runs out. `unchecked` checks only wants that have never been checked (a new want);
+ * `all` re-checks every open want, which is how new stock reaches old wants. `new_stock` lists wants that had been
+ * checked before and got a match they did not have: the "one just came in" news. A want's first check is not news.
+ */
+export async function checkOpenWants(scope: "unchecked" | "all", limit = 200, budgetMs = 600_000): Promise<BatchCheck> {
+  const due = await queryPg<{ id: string; ref: string | null; party: string | null; summary: string; checked: boolean }>(
+    `select l.id, l.ref, l.party, l.summary, (r.demand_id is not null) as checked
+     from crm_bulk_listings l left join crm_demand_match_runs r on r.demand_id = l.id
+     where l.kind = 'demand' and l.status in ('open', 'qualifying') and ($1::text = 'all' or r.demand_id is null)
+     order by r.checked_at nulls first, l.created_at desc
+     limit $2`, [scope, limit]);
+  const started = Date.now();
+  const result: BatchCheck = { checked: 0, left: 0, new_stock: [], errors: [] };
+  for (const [index, want] of due.entries()) {
+    if (Date.now() - started > budgetMs) { result.left = due.length - index; break; }
+    try {
+      const check = await checkWant(want.id);
+      result.checked += 1;
+      const fresh = (check?.matches ?? []).filter((m) => m.is_new);
+      if (want.checked && fresh.length) {
+        result.new_stock.push({ ref: want.ref, buyer: want.party, wants: want.summary, items: fresh.map((m) => m.label) });
+      }
+    } catch (error) {
+      result.errors.push(`${want.ref ?? want.id}: ${error instanceof Error ? error.message : String(error)}`.slice(0, 200));
+    }
+  }
+  return result;
+}
+
+/** Closing reasons that are housekeeping, not a lost buyer. */
+const NOT_LOST = ["duplicate", "not_demand", "moved_to_profile", "test"];
+
+/** The Monday digest: one short message for Alex, Sean and Ari, from the same wants the Demand page shows. */
+export async function demandDigest(today = new Date()): Promise<string> {
+  const wants = await listWants("all");
+  const day = (iso: string | null) => iso ? Math.round((Date.parse(`${today.toISOString().slice(0, 10)}T00:00:00Z`) - Date.parse(`${iso.slice(0, 10)}T00:00:00Z`)) / 864e5) : 0;
+  const waiting = wants.filter((w) => w.waiting_on === "us" && day(w.waiting_since ?? w.asked_on) >= 1)
+    .sort((a, b) => (a.waiting_since ?? "").localeCompare(b.waiting_since ?? ""));
+  const weekAgo = new Date(today.getTime() - 7 * 864e5).toISOString().slice(0, 10);
+  const fresh = wants.filter((w) => (w.asked_on ?? "") >= weekAgo).length;
+  const quoted = wants.filter((w) => ["Quoted", "Offered", "Negotiating", "Agreed"].includes(w.stage)).length;
+  const [closed] = await queryPg<{ won: number; lost: number; reasons: string | null }>(
+    `select count(*) filter (where closed_reason = 'bought_from_us')::int as won,
+       count(*) filter (where closed_reason <> 'bought_from_us')::int as lost,
+       string_agg(distinct replace(closed_reason, '_', ' '), ', ') filter (where closed_reason <> 'bought_from_us') as reasons
+     from crm_bulk_listings
+     where kind = 'demand' and status = 'closed' and updated_at >= now() - interval '7 days'
+       and not (coalesce(closed_reason, '') = any($1::text[]))`, [NOT_LOST]);
+  const matched = await queryPg<{ ref: string | null }>(
+    `select distinct l.ref from crm_demand_matches m join crm_bulk_listings l on l.id = m.demand_id
+     join crm_demand_match_runs r on r.demand_id = m.demand_id
+     where m.first_seen >= now() - interval '7 days' and m.status <> 'gone' and l.status in ('open', 'qualifying')
+       and m.first_seen > (select min(first_seen) from crm_demand_matches f where f.demand_id = m.demand_id)
+     order by l.ref`);
+  const unmatched = wants.filter((w) => w.checked_at && w.matches.live === 0);
+  const lines: string[] = [`Demand, week to ${today.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "Europe/London" })}`];
+  if (waiting.length) {
+    const oldest = waiting[0];
+    lines.push(`${waiting.length} waiting on us. Oldest: ${oldest.ref ?? ""} ${oldest.buyer ?? "a buyer"}, ${oldest.wants.slice(0, 60)}, ${day(oldest.waiting_since ?? oldest.asked_on)} days.`);
+  } else {
+    lines.push("Nobody is waiting on us.");
+  }
+  const lost = closed?.lost ? `${closed.lost} lost${closed.reasons ? ` (${closed.reasons})` : ""}` : "0 lost";
+  lines.push(`This week: ${fresh} new, ${quoted} quoted, ${closed?.won ?? 0} won, ${lost}.`);
+  if (matched.length) lines.push(`New stock matched ${matched.length} open want${matched.length === 1 ? "" : "s"}: ${matched.slice(0, 8).map((m) => m.ref).join(", ")}.`);
+  if (unmatched.length) lines.push(`No match yet (${unmatched.length}): ${unmatched.slice(0, 5).map((w) => `${w.ref} ${w.wants.slice(0, 40)}`).join("; ")}.`);
+  lines.push("Say a code in Claude to work on any of these.");
+  return lines.join("\n");
 }
