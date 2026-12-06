@@ -7,7 +7,7 @@ import { addressesOf } from "./relay-people";
 import { listWaiting } from "./relay-rank";
 import type { RankBand } from "./relay-rank-core";
 import { draftRows } from "./relay-talk";
-import { cardSummary, clip, draftFlags, draftGaps, draftStatus } from "./relay-chat-core";
+import { cardSummary, clip, draftChecks, draftFlags, draftGaps, draftStatus } from "./relay-chat-core";
 
 /**
  * Relay for Alex's own Claude chats, the reading part: his morning list (who is waiting, best first, with every draft
@@ -117,7 +117,7 @@ export async function chatInbox(ownerId: string, limit = 15) {
         checked: checks.has(d.draft_id),
         wrong: [...draftFlags(d.body, d.version, now), ...(c?.must_fix ?? [])],
         needs_you: draftGaps(d.body).needsYou,
-        check: c?.to_verify ?? [],
+        check: [...draftChecks(d.body, now), ...(c?.to_verify ?? [])],
       };
     });
     const wrong = cards.reduce((n, c) => n + c.wrong.length, 0), needsYou = cards.reduce((n, c) => n + c.needs_you.length, 0);

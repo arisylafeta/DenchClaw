@@ -57,12 +57,10 @@ export function draftGaps(body: string): { needsYou: string[]; callTimes: string
   return { needsYou: texts.filter((t) => !CALL_GAP.test(t)), callTimes: texts.filter((t) => CALL_GAP.test(t)) };
 }
 
-/** What a card says is wrong before Alex approves, found in code: a call time left as a gap, dates gone by, a file it claims to attach. */
+/** What a card says is wrong before Alex approves, found in code: a call time left as a gap, a stale "today", a file it claims to attach. */
 export function draftFlags(body: string, draftAt: string | null | undefined, now: Date): string[] {
   const flags: string[] = [];
   if (draftGaps(body).callTimes.length) flags.push(CALL_GAP_FLAG);
-  const past = pastDates(body, now);
-  if (past.length) flags.push(`mentions past ${past.length === 1 ? "date" : "dates"}: ${past.join(", ")}`);
   if (relativeDay(body, draftAt, now)) flags.push("says today or tomorrow, but was written on an earlier day");
   if (/\b(attached|attaching|enclosed|see attachment)\b/i.test(body)) flags.push("mentions an attachment: Relay can't attach files yet");
   return flags;
@@ -76,6 +74,15 @@ export function cardSummary(status: DraftStatus, wrong: number, needsYou: number
   if (status !== "ready") return status;
   const parts = [wrong ? `${wrong} wrong` : "ready", ...(needsYou ? [`${needsYou} needs you`] : [])];
   return parts.join(" · ");
+}
+
+/**
+ * What a card asks Alex to check, found in code: dates that have passed. Often right (a refund agreed on 10 Nov), but a
+ * call slot or deadline that has gone is wrong; the checker, which reads the context, flags those.
+ */
+export function draftChecks(body: string, now: Date): string[] {
+  const past = pastDates(body, now);
+  return past.length ? [`mentions past ${past.length === 1 ? "date" : "dates"}: ${past.join(", ")}, fine if it's about what already happened`] : [];
 }
 
 export function clip(text: string | null | undefined, max: number): string {

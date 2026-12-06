@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CALL_GAP_FLAG, cardSummary, clip, draftFlags, draftGaps, draftStatus, pastDates, relativeDay } from "./relay-chat-core";
+import { CALL_GAP_FLAG, cardSummary, clip, draftChecks, draftFlags, draftGaps, draftStatus, pastDates, relativeDay } from "./relay-chat-core";
 
 const now = new Date("2026-12-05T10:00:00Z");
 
@@ -27,11 +27,15 @@ describe("draft flags", () => {
   it("lists a call-time gap, past dates, stale 'tomorrow' and attachments", () => {
     const body = "Hi Fabio,\n\n[BLANK: does tomorrow, Tue 1 Dec, 15:05 work] Please see the PO attached.";
     expect(draftFlags(body, "2026-11-30T13:00:00Z", now)).toEqual([
-      CALL_GAP_FLAG, "mentions past date: Tue 1 Dec", "says today or tomorrow, but was written on an earlier day",
+      CALL_GAP_FLAG, "says today or tomorrow, but was written on an earlier day",
       "mentions an attachment: Relay can't attach files yet",
     ]);
     expect(draftFlags("Hi Carl, the i4 pack is unlocked.", "2026-12-05T08:00:00Z", now)).toEqual([]);
     expect(relativeDay("Speak tomorrow", "2026-12-05T08:00:00Z", now)).toBe(false);
+  });
+  it("asks Alex to check past dates rather than calling them wrong", () => {
+    expect(draftChecks("Rick agreed the refund on 10 Nov.", now)).toEqual(["mentions past date: 10 Nov, fine if it's about what already happened"]);
+    expect(draftFlags("Rick agreed the refund on 10 Nov.", "2026-12-05T08:00:00Z", now)).toEqual([]);
   });
   it("clips long text", () => {
     expect(clip("a".repeat(10), 5)).toBe("aaaa…");
