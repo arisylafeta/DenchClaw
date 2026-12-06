@@ -29,6 +29,8 @@ import { callSlots } from "./relay-slots-core";
 import { chatInbox, chatPerson } from "./relay-chat";
 import { chatWant, chatWants } from "./relay-wants";
 import { attachFile, listFiles } from "./relay-files";
+import { chatVoice } from "./relay-chat-voice";
+import { plainEmail } from "./relay-chat-voice-core";
 import { hasPriceMarker, type ToKind } from "./relay-talk-core";
 import { addTurn, draftRows, guardOf, isSent, type TalkRow } from "./relay-talk";
 import {
@@ -151,7 +153,8 @@ export async function deskOwner(): Promise<string> {
   return owner.id;
 }
 
-type Ctx = { item: RelayItem; ownerId: string; runId: string | null; dryRun: boolean; asOf?: string };
+/** chat: a write from Alex's Claude chat, on his word (no desk run); by: whose words they are ("alex" when he gave them). */
+type Ctx = { item: RelayItem; ownerId: string; runId: string | null; dryRun: boolean; asOf?: string; chat?: boolean; by?: "alex" | "relay" };
 
 /** The email's facts, thread, drafts (with versions and prices), the stock that fits with Relay's prices, and the rules. */
 /** asOf (dry runs only, for the technical test set): the email as it stood then, with no drafts yet. */
@@ -257,7 +260,7 @@ async function otherEmails(item: RelayItem, ownerId: string, asOf?: string): Pro
 
 /** The tools Alex's own Claude chats get (relay_chat_mcp.py): read only, across all his emails, no desk run or open email. */
 export const CHAT_TOOLS = ["relay_inbox", "relay_email", "relay_person", "relay_threads", "relay_call_slots", "crm_query", "marketplace_account",
-  "marketplace_listings", "marketplace_deal", "penny_price", "relay_wants", "relay_want", "relay_files"] as const;
+  "marketplace_listings", "marketplace_deal", "penny_price", "relay_wants", "relay_want", "relay_files", "relay_voice"] as const;
 export type ChatTool = (typeof CHAT_TOOLS)[number];
 export const isChatTool = (v: unknown): v is ChatTool => typeof v === "string" && (CHAT_TOOLS as readonly string[]).includes(v);
 
@@ -281,6 +284,11 @@ export async function chatTool(tool: ChatTool, raw: unknown): Promise<string> {
     case "relay_inbox": {
       const limit = typeof a.limit === "number" && a.limit >= 1 ? Math.min(Math.round(a.limit), 40) : 15;
       return JSON.stringify(await chatInbox(ownerId, limit));
+    }
+    case "relay_voice": {
+      const id = str(a, "item_id");
+      if (!id) throw new RelayError(400, "item_id is required (from relay_inbox or relay_person).");
+      return JSON.stringify(await chatVoice(ownerId, id));
     }
     case "relay_files": {
       const id = str(a, "item_id");
@@ -356,11 +364,28 @@ const asOfItem = (item: RelayItem): RelayItem => ({ ...item, tab: "action", stat
 
 /** A write is only taken from the run that is working on this email right now, so a stray or stopped process can't change anything. */
 async function liveRun(ctx: Ctx): Promise<void> {
-  if (ctx.dryRun) return;
+  if (ctx.dryRun || ctx.chat) return;
   if (!ctx.runId) throw new RelayError(403, "No desk run.");
   const [run] = await queryPg<{ status: DeskStatus }>("select status from relay_desk_run where id = $1 and item_id = $2", [ctx.runId, ctx.item.id]);
   if (!run) throw new RelayError(403, "That desk run isn't on this email.");
   if (run.status !== "running") throw new RelayError(409, run.status === "stopping" ? "Alex stopped this turn. Don't change anything else." : "This desk turn has ended.");
+}
+
+/**
+ * Writing from Alex's Claude chat: the desk's own guarded write tools (the reply, a draft change, an email that goes with
+ * it), with the same checks (versions, the buyer/supplier guard, pricing), without a desk run. by "alex" when the words
+ * are his, so the edit counts as his (the fix-up never touches it, and it is a lesson for the voice).
+ */
+export async function chatDeskWrite(itemId: string, tool: "relay_write_reply" | "relay_update_draft" | "relay_add_email", raw: Record<string, unknown>,
+  by: "alex" | "relay", dryRun: boolean): Promise<string> {
+  const args = { ...raw, ...(typeof raw.body === "string" ? { body: plainEmail(raw.body) } : {}) };
+  const checked = readDeskArgs(tool, args);
+  if (!checked.ok) throw new RelayError(400, checked.why);
+  const ownerId = await deskOwner();
+  const ctx: Ctx = { item: await ownItem(itemId, ownerId), ownerId, runId: null, dryRun, chat: true, by };
+  if (tool === "relay_write_reply") return writeReply(ctx, checked.args as DeskArgs["relay_write_reply"]);
+  if (tool === "relay_update_draft") return updateDraft(ctx, checked.args as DeskArgs["relay_update_draft"]);
+  return addEmail(ctx, checked.args as DeskArgs["relay_add_email"]);
 }
 
 /**
@@ -480,7 +505,7 @@ async function writeReply(ctx: Ctx, a: DeskArgs["relay_write_reply"]): Promise<s
     const mail = await readMailDraft(primary.mail_message_id!, ctx.ownerId);
     if (!mail || mail.state !== "draft") throw new RelayError(409, "The reply has already gone.");
     if (ctx.dryRun) return dry(`replace the reply ${primary.id} to ${primary.to_emails.join(", ")} (Undo keeps the old copy)${a.subject ? `, subject "${a.subject}"` : ""}${hasPriceMarker(a.body) && kind !== "supplier" ? ", then price it" : ""}.\n--- new body ---\n${a.body}`);
-    await saveDraftBody(primary.id, mail, { body: a.body, subject: a.subject }, { reason: a.reason, by: "relay" });
+    await saveDraftBody(primary.id, mail, { body: a.body, subject: a.subject }, { reason: a.reason, by: ctx.by ?? "relay" });
     return after(primary.id, `Replaced the reply.${await priceIfMarked(ctx, primary.id, kind, a.body)}`);
   }
   const draftCtx = await draftContext(ctx.item, ctx.ownerId, a.reason, { background: false, offers: false });
@@ -515,7 +540,7 @@ async function updateDraft(ctx: Ctx, a: DeskArgs["relay_update_draft"]): Promise
     const what = [a.body !== undefined && "the text", a.subject !== undefined && `the subject to "${a.subject}"`, a.to && `To to ${a.to.join(", ")}`, a.cc && `Cc to ${a.cc.join(", ") || "nobody"}`, a.bcc && `Bcc to ${a.bcc.join(", ") || "nobody"}`].filter(Boolean).join(", ");
     return dry(`change ${what} of "${row.title}" (${row.id}), recorded as Relay's change so Undo works.${a.body !== undefined ? `\n--- new body ---\n${a.body}` : ""}`);
   }
-  await editRelayDraft(row.id, ctx.ownerId, a.version, edit, { reason: a.reason, by: "relay" });
+  await editRelayDraft(row.id, ctx.ownerId, a.version, edit, { reason: a.reason, by: ctx.by ?? "relay" });
   return after(row.id, `Updated "${row.title}".${await priceIfMarked(ctx, row.id, kind, body)}`);
 }
 
@@ -615,7 +640,7 @@ async function addOnThread(ctx: Ctx, a: DeskArgs["relay_add_email"], replyOn: st
     if (waiting.by_alex && await runMode(ctx) !== "chat") throw new RelayError(409, "Alex wrote the reply there himself, so it isn't changed without him asking. Say in your answer what to add to it.");
     if (ctx.dryRun) return dry(`change the reply waiting on ${there.to}'s thread "${thread.subject}" and send it with this one (${a.send_mode}).\n--- new body ---\n${a.body}`);
     const mail = await mailOf(waiting.draft_id, ctx.ownerId);
-    await saveDraftBody(waiting.draft_id, mail, { body: a.body }, { reason: title, by: "relay" });
+    await saveDraftBody(waiting.draft_id, mail, { body: a.body }, { reason: title, by: ctx.by ?? "relay" });
     await link(waiting.draft_id);
     return after(waiting.draft_id, `Changed the reply waiting on ${there.to}'s thread; it goes with this one.`, ctx.item.id);
   }

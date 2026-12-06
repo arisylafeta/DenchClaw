@@ -6,7 +6,7 @@ import { queryPg } from "./postgres";
 import { editRelayDraft, markDone, RELAY_OWNER_EMAIL, RelayError, updateRelayItem } from "./relay";
 import { CHAT_HOLD_SECONDS, MAX_CHAT_SEND, approvalProblems, parseLondonTime, sendProblems } from "./relay-chat-act-core";
 import { draftFlags } from "./relay-chat-core";
-import { startDesk, waitForDesk } from "./relay-desk";
+import { chatDeskWrite, startDesk, waitForDesk } from "./relay-desk";
 import { attachFile } from "./relay-files";
 import { attachStockList, detachFile, suggestStockFilters } from "./relay";
 import { parseFills, unfilledGaps } from "./relay-price-core";
@@ -231,6 +231,24 @@ export async function chatAct(tool: string, raw: unknown): Promise<unknown> {
     case "relay_skip": return skip(owner, need("draft_id"));
     case "relay_done": return done(owner, need("item_id"));
     case "relay_snooze": return snooze(owner, need("item_id"), need("until"));
+    case "relay_write": {
+      // The reply, written in the chat (or Alex's own words: alex_words). Replaces Relay's reply as one change, with Undo.
+      const itemId = need("item_id");
+      const said = await chatDeskWrite(itemId, "relay_write_reply", { body: need("body"), subject: str("subject") || undefined,
+        reason: args.alex_words === true ? "Alex's words, in his Claude chat" : "Written in Alex's Claude chat" }, args.alex_words === true ? "alex" : "relay", dryRun);
+      if (!dryRun) await addTurn(itemId, owner.id, "relay", args.alex_words === true ? "The reply now has Alex's own wording (from his Claude chat)." : "The reply was rewritten in Alex's Claude chat.", "all", null);
+      return { result: said };
+    }
+    case "relay_add_email": {
+      // An email that goes with this one (to a supplier, a partner, someone new), written in the chat.
+      const itemId = need("item_id");
+      const said = await chatDeskWrite(itemId, "relay_add_email", {
+        to: need("to"), to_kind: str("to_kind") || "other", subject: need("subject"), body: need("body"), send_mode: str("send_mode") || "with_reply",
+        send_at: str("send_at") || null, why: str("why") || "Written in Alex's Claude chat", on_thread: args.on_thread === true,
+        ...(str("reply_on") ? { reply_on: str("reply_on") } : {}),
+      }, args.alex_words === true ? "alex" : "relay", dryRun);
+      return { result: said };
+    }
     case "relay_attach": {
       const draftId = need("draft_id");
       const [row] = await queryPg<{ item_id: string }>("select item_id from relay_draft where id = $1", [draftId]);

@@ -34,6 +34,15 @@ ACT_TOOLS: list[dict[str, Any]] = [
      "way the approval drops: show him the result and ask for \"ok\" again. Nothing is sent.",
      "inputSchema": _schema({"item_id": _ITEM, "draft_id": _S, "replace": {"type": "object", "properties": {"from": _S, "to": _S}},
                              "instruction": _S, "dry_run": _DRY}, ["item_id"]), "annotations": CHANGE},
+    {"name": "relay_write", "description": "Saves the reply you wrote with Alex (or his own words: alex_words true) as Relay's reply to this email, "
+     "in place of the old one (Undo keeps it). Plain text; bold and markdown are removed. Same checks as Relay's writer (buyer/supplier details, "
+     "prices). The approval drops: show it and ask for ok. Nothing is sent.",
+     "inputSchema": _schema({"item_id": _ITEM, "body": _S, "subject": _S, "alex_words": {"type": "boolean"}, "dry_run": _DRY}, ["item_id", "body"]), "annotations": CHANGE},
+    {"name": "relay_add_email", "description": "Adds an email that goes with this one (to a supplier, partner or anyone else), written in the chat: "
+     "to, to_kind (buyer, supplier or other), subject, body, on_thread (reply on their thread with Alex) and send_mode (with_reply by default). "
+     "Same checks as Relay's writer. Nothing is sent.",
+     "inputSchema": _schema({"item_id": _ITEM, "to": _S, "to_kind": _S, "subject": _S, "body": _S, "on_thread": {"type": "boolean"}, "send_mode": _S,
+                             "send_at": _S, "why": _S, "alex_words": {"type": "boolean"}, "dry_run": _DRY}, ["item_id", "to", "subject", "body"]), "annotations": CHANGE},
     {"name": "relay_attach", "description": "Attaches a file to a draft, from relay_files (message_id and file). A file someone sent us that goes to "
      "anyone else is cleaned of who sent it first (names, company, contacts, test-report ids, QR codes) and the answer lists preview images of the "
      "cleaned pages: Read them and show Alex before he says ok. Word or Excel from a third party is refused. name: a neutral filename for a cleaned copy. "
@@ -83,6 +92,10 @@ TOOLS: list[dict[str, Any]] = [
      "fresh check runs when the want is opened on the Demand page.",
      "inputSchema": _schema({"ref": {**_S, "description": "The want's code, like W-7f3a."}}, ["ref"]), "annotations": READ},
     *[t for t in DESK_TOOLS if t["name"] in SHARED],
+    {"name": "relay_voice", "description": "Before writing or rewriting any email for Alex: how he writes, for this email. His voice guide, how he "
+     "handles this kind of email, his real replies to similar emails, his last emails to this person, how he edits Claude's drafts (draft vs "
+     "what he sent), his great-emails portfolio and his lessons, plus the email rules. Follow them; his own emails come first. Read only.",
+     "inputSchema": _schema({"item_id": _ITEM}, ["item_id"]), "annotations": READ},
     {"name": "relay_files", "description": "The files an email's drafts can carry: on this thread, Alex's other threads with them, the threads of the people "
      "the other drafts go to (supplier test reports), and signed documents (DocuSign completed). Each with who sent it (side), when, size. Read only.",
      "inputSchema": _schema({"item_id": _ITEM}, ["item_id"]), "annotations": READ},

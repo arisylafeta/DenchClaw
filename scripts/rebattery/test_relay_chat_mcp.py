@@ -16,8 +16,9 @@ def test_lists_the_chat_tools_the_shared_look_ups_and_the_actions():
     s, _ = server()
     names = [t["name"] for t in s.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]]
     assert names[:5] == ["relay_inbox", "relay_email", "relay_person", "relay_wants", "relay_want"]
-    assert set(names[5:]) == set(rc.SHARED) | rc.ACT_NAMES | {"relay_files"}
-    assert not {"relay_write_reply", "relay_update_draft", "relay_add_email"} & set(names)  # the desk's writing tools stay the desk's
+    assert set(names[5:]) == set(rc.SHARED) | rc.ACT_NAMES | {"relay_files", "relay_voice"}
+    assert not {"relay_write_reply", "relay_update_draft"} & set(names)  # the desk's own writing tools stay the desk's
+    assert {"relay_write", "relay_add_email"} <= rc.ACT_NAMES  # the chat writes through its own act endpoint, with the same checks
 
 
 def test_reading_tools_are_read_only_and_only_the_sending_tools_are_marked_as_sending():
