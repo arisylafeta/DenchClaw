@@ -285,9 +285,9 @@ export async function demandDigest(today = new Date()): Promise<string> {
        and not (coalesce(closed_reason, '') = any($1::text[]))`, [NOT_LOST]);
   const matched = await queryPg<{ ref: string | null }>(
     `select distinct l.ref from crm_demand_matches m join crm_bulk_listings l on l.id = m.demand_id
-     join crm_demand_match_runs r on r.demand_id = m.demand_id
      where m.first_seen >= now() - interval '7 days' and m.status <> 'gone' and l.status in ('open', 'qualifying')
-       and m.first_seen > (select min(first_seen) from crm_demand_matches f where f.demand_id = m.demand_id)
+       -- New stock, not the want's first check: found more than an hour after the want's first match was saved.
+       and m.first_seen > (select min(first_seen) from crm_demand_matches f where f.demand_id = m.demand_id) + interval '1 hour'
      order by l.ref`);
   const unmatched = wants.filter((w) => w.checked_at && w.matches.live === 0);
   const lines: string[] = [`Demand, week to ${today.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "Europe/London" })}`];
@@ -298,7 +298,7 @@ export async function demandDigest(today = new Date()): Promise<string> {
     lines.push("Nobody is waiting on us.");
   }
   const lost = closed?.lost ? `${closed.lost} lost${closed.reasons ? ` (${closed.reasons})` : ""}` : "0 lost";
-  lines.push(`This week: ${fresh} new, ${quoted} quoted, ${closed?.won ?? 0} won, ${lost}.`);
+  lines.push(`This week: ${fresh} new, ${closed?.won ?? 0} won, ${lost}. Open with an offer out: ${quoted}.`);
   if (matched.length) lines.push(`New stock matched ${matched.length} open want${matched.length === 1 ? "" : "s"}: ${matched.slice(0, 8).map((m) => m.ref).join(", ")}.`);
   if (unmatched.length) lines.push(`No match yet (${unmatched.length}): ${unmatched.slice(0, 5).map((w) => `${w.ref} ${w.wants.slice(0, 40)}`).join("; ")}.`);
   lines.push("Say a code in Claude to work on any of these.");
