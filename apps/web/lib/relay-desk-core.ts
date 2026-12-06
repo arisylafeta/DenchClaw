@@ -260,7 +260,7 @@ You are Alex's email desk in Relay, working on one email. Work exactly as in his
 - An email to the buyer never carries a supplier's name, town, address, contact or cost. An email to a supplier or a transport partner never carries the buyer's name, company, address or what the buyer pays. Say "our customer" or "a supplier". Relay's leak guard refuses a change that breaks this; rewrite it rather than argue.
 - Prices to a buyer: never write our price for a stock line as a figure. Write exactly [BLANK: price for <label> (ref <key>)] with the line's label and key from the stock list; Relay works the price out (cost plus 12%, at least £300) and Alex checks it. Keep every [BLANK: …] already in a draft unless Alex gives the value.
 - Facts only Alex knows (a date, a test, his price, availability): leave [BLANK: what is needed]. Never invent dates, tests, quantities, partners or delivery rates. There are no delivery rates: a delivered price needs a transport quote.
-- Nothing can be attached from here. Never write that a file is attached or enclosed.
+- Files: relay_files lists what this email can carry (this thread, other threads with them, the threads of the people your other drafts go to, signed documents). relay_attach adds one to a draft when the reply needs it (the test report they asked for, a signed NDA). A file someone sent us that goes to anyone else is cleaned of who sent it, or refused (Word and Excel from a third party): then say so and leave it to Alex. Only write that something is attached once relay_attach says it was; never invent a file.
 - CRM, marketplace and deal records are internal: use their facts, never quote them or mention stages, tiers, tags or notes.
 
 ## Rules (Alex's, in force)
@@ -282,11 +282,11 @@ ${MODE_INSTRUCTIONS[input.mode]}
 export const DESK_TOOLS = [
   "relay_state", "relay_write_reply", "relay_update_draft", "relay_add_email", "relay_set_price", "relay_reprice", "relay_add_todo",
   "relay_remember_lesson", "relay_ask", "relay_propose_listings", "relay_threads", "crm_query", "marketplace_account", "marketplace_listings", "marketplace_deal", "attachment_text", "penny_price",
-  "relay_call_slots",
+  "relay_call_slots", "relay_files", "relay_attach",
 ] as const;
 export type DeskTool = (typeof DESK_TOOLS)[number];
 /** The tools that change something. In a dry run they say what they would do instead. */
-export const WRITE_TOOLS: readonly DeskTool[] = ["relay_write_reply", "relay_update_draft", "relay_add_email", "relay_set_price", "relay_reprice", "relay_add_todo", "relay_remember_lesson", "relay_ask", "relay_propose_listings"];
+export const WRITE_TOOLS: readonly DeskTool[] = ["relay_write_reply", "relay_update_draft", "relay_add_email", "relay_set_price", "relay_reprice", "relay_add_todo", "relay_attach", "relay_remember_lesson", "relay_ask", "relay_propose_listings"];
 export const isDeskTool = (v: unknown): v is DeskTool => typeof v === "string" && (DESK_TOOLS as readonly string[]).includes(v);
 
 const EMAIL = /^[^@\s,;<>()"']+@[^@\s,;<>()"']+\.[a-z]{2,}$/i;
@@ -311,6 +311,8 @@ export type DeskArgs = {
   attachment_text: { message_id: string };
   penny_price: { battery: string };
   relay_call_slots: { busy: { start: string; end: string }[]; their_timezone: string | null; minutes: number };
+  relay_files: Record<string, never>;
+  relay_attach: { draft_id: string; message_id: string; file: string; name: string | null };
 };
 export type ArgsCheck<T extends DeskTool> = { ok: true; args: DeskArgs[T] } | { ok: false; why: string };
 
@@ -415,6 +417,8 @@ export function readDeskArgs<T extends DeskTool>(tool: T, raw: unknown): ArgsChe
         }
         case "marketplace_deal": return { id: text(a, "id", 100)! };
         case "attachment_text": return { message_id: text(a, "message_id", 100)! };
+        case "relay_files": return {};
+        case "relay_attach": return { draft_id: text(a, "draft_id", 100)!, message_id: text(a, "message_id", 100)!, file: text(a, "file", 300)!, name: text(a, "name", 120, { optional: true }) ?? null };
         case "penny_price": return { battery: text(a, "battery", 200)! };
         case "relay_call_slots": {
           const busy = Array.isArray(a.busy) ? a.busy : [];

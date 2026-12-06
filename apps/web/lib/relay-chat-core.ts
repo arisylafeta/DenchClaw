@@ -58,11 +58,11 @@ export function draftGaps(body: string): { needsYou: string[]; callTimes: string
 }
 
 /** What a card says is wrong before Alex approves, found in code: a call time left as a gap, a stale "today", a file it claims to attach. */
-export function draftFlags(body: string, draftAt: string | null | undefined, now: Date): string[] {
+export function draftFlags(body: string, draftAt: string | null | undefined, now: Date, files = 0): string[] {
   const flags: string[] = [];
   if (draftGaps(body).callTimes.length) flags.push(CALL_GAP_FLAG);
   if (relativeDay(body, draftAt, now)) flags.push("says today or tomorrow, but was written on an earlier day");
-  if (/\b(attached|attaching|enclosed|see attachment)\b/i.test(body)) flags.push("mentions an attachment: Relay can't attach files yet");
+  if (!files && /\b(attached|attaching|enclosed|see attachment)\b/i.test(body)) flags.push("says something is attached, but nothing is");
   return flags;
 }
 

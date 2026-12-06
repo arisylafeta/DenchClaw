@@ -34,6 +34,15 @@ ACT_TOOLS: list[dict[str, Any]] = [
      "way the approval drops: show him the result and ask for \"ok\" again. Nothing is sent.",
      "inputSchema": _schema({"item_id": _ITEM, "draft_id": _S, "replace": {"type": "object", "properties": {"from": _S, "to": _S}},
                              "instruction": _S, "dry_run": _DRY}, ["item_id"]), "annotations": CHANGE},
+    {"name": "relay_attach", "description": "Attaches a file to a draft, from relay_files (message_id and file). A file someone sent us that goes to "
+     "anyone else is cleaned of who sent it first (names, company, contacts, test-report ids, QR codes) and the answer lists preview images of the "
+     "cleaned pages: Read them and show Alex before he says ok. Word or Excel from a third party is refused. name: a neutral filename for a cleaned copy. "
+     "The approval drops: ask for ok again with the file listed. Nothing is sent.",
+     "inputSchema": _schema({"draft_id": _S, "message_id": _S, "file": _S, "name": _S, "dry_run": _DRY}, ["draft_id", "message_id", "file"]), "annotations": CHANGE},
+    {"name": "relay_detach", "description": "Removes a file from a draft by its sha256 (from the card's files).",
+     "inputSchema": _schema({"draft_id": _S, "sha256": _S}, ["draft_id", "sha256"]), "annotations": CHANGE},
+    {"name": "relay_attach_stock", "description": "Builds Relay's stock list for what the email asks about (privacy-checked: no supplier details) and attaches it to a draft.",
+     "inputSchema": _schema({"draft_id": _S, "dry_run": _DRY}, ["draft_id"]), "annotations": CHANGE},
     {"name": "relay_skip", "description": "Leaves out one email that goes with the reply (a supplier or partner email) by its draft_id. To leave the whole email, use relay_done.",
      "inputSchema": _schema({"draft_id": _S}, ["draft_id"]), "annotations": CHANGE},
     {"name": "relay_done", "description": "Marks an email done in Relay (Alex dealt with it, or it needs nothing).", "inputSchema": _schema({"item_id": _ITEM}, ["item_id"]), "annotations": CHANGE},
@@ -74,6 +83,9 @@ TOOLS: list[dict[str, Any]] = [
      "fresh check runs when the want is opened on the Demand page.",
      "inputSchema": _schema({"ref": {**_S, "description": "The want's code, like W-7f3a."}}, ["ref"]), "annotations": READ},
     *[t for t in DESK_TOOLS if t["name"] in SHARED],
+    {"name": "relay_files", "description": "The files an email's drafts can carry: on this thread, Alex's other threads with them, the threads of the people "
+     "the other drafts go to (supplier test reports), and signed documents (DocuSign completed). Each with who sent it (side), when, size. Read only.",
+     "inputSchema": _schema({"item_id": _ITEM}, ["item_id"]), "annotations": READ},
     *ACT_TOOLS,
 ]
 

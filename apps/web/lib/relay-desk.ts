@@ -28,6 +28,7 @@ import { sendAtProblem } from "./relay-send-time";
 import { callSlots } from "./relay-slots-core";
 import { chatInbox, chatPerson } from "./relay-chat";
 import { chatWant, chatWants } from "./relay-wants";
+import { attachFile, listFiles } from "./relay-files";
 import { hasPriceMarker, type ToKind } from "./relay-talk-core";
 import { addTurn, draftRows, guardOf, isSent, type TalkRow } from "./relay-talk";
 import {
@@ -256,7 +257,7 @@ async function otherEmails(item: RelayItem, ownerId: string, asOf?: string): Pro
 
 /** The tools Alex's own Claude chats get (relay_chat_mcp.py): read only, across all his emails, no desk run or open email. */
 export const CHAT_TOOLS = ["relay_inbox", "relay_email", "relay_person", "relay_threads", "relay_call_slots", "crm_query", "marketplace_account",
-  "marketplace_listings", "marketplace_deal", "penny_price", "relay_wants", "relay_want"] as const;
+  "marketplace_listings", "marketplace_deal", "penny_price", "relay_wants", "relay_want", "relay_files"] as const;
 export type ChatTool = (typeof CHAT_TOOLS)[number];
 export const isChatTool = (v: unknown): v is ChatTool => typeof v === "string" && (CHAT_TOOLS as readonly string[]).includes(v);
 
@@ -280,6 +281,12 @@ export async function chatTool(tool: ChatTool, raw: unknown): Promise<string> {
     case "relay_inbox": {
       const limit = typeof a.limit === "number" && a.limit >= 1 ? Math.min(Math.round(a.limit), 40) : 15;
       return JSON.stringify(await chatInbox(ownerId, limit));
+    }
+    case "relay_files": {
+      const id = str(a, "item_id");
+      if (!id) throw new RelayError(400, "item_id is required (from relay_inbox or relay_person).");
+      await ownItem(id, ownerId);
+      return JSON.stringify(await listFiles(id));
     }
     case "relay_email": {
       const id = str(a, "item_id");
@@ -404,6 +411,14 @@ export async function deskTool(input: { itemId: string; runId: string | null; dr
     }
     case "marketplace_deal": return marketplaceRecord((args as DeskArgs["marketplace_deal"]).id);
     case "attachment_text": return attachmentText(ctx, (args as DeskArgs["attachment_text"]).message_id);
+    case "relay_files": return JSON.stringify(await listFiles(ctx.item.id));
+    case "relay_attach": {
+      const a = args as DeskArgs["relay_attach"];
+      const [mine] = await queryPg<{ id: string }>("select id from relay_draft where id = $1 and (item_id = $2 or linked_item_id = $2)", [a.draft_id, ctx.item.id]);
+      if (!mine) throw new RelayError(404, "That draft isn't on this email.");
+      const done = await attachFile(ctx.ownerId, a.draft_id, a.message_id, a.file, a.name, ctx.dryRun);
+      return ctx.dryRun ? dry(`attach ${JSON.stringify(done)}`) : JSON.stringify(done);
+    }
     case "penny_price": {
       const battery = (args as DeskArgs["penny_price"]).battery;
       const cards = (await pennyCards()).filter((c) => matchesQuery(`${c.battery_key} ${c.battery} ${c.segment}`, battery)).slice(0, 5);

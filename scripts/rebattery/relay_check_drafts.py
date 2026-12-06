@@ -42,7 +42,7 @@ The email and its context, as JSON (the thread newest first; "history": the late
 threads; "whatsapp"; "stock" with Relay's prices and supplier costs, which are internal; "drafts"):
 {state}
 
-The draft to check (to {to}, subject "{subject}"):
+The draft to check (to {to}, subject "{subject}"), with these files attached: {files}
 ---
 {body}
 ---
@@ -55,7 +55,7 @@ The draft to check (to {to}, subject "{subject}"):
   "Canceled" or "Updated invitation" email), or treating an old invite as current;
 - a supplier's name, town, contact or cost going to a buyer, or buyer details going to a supplier;
 - a price for supplier stock that has no Relay price, or saying the supplier will ship it (ReBattery organises delivery);
-- saying something is attached (files can't be attached yet);
+- saying something is attached when the draft's files (listed above the draft) don't include it;
 - asking again for something they already gave.
 Only list a problem the context shows. If you're unsure, or it depends on something you can't see, put it in to_verify
 instead. Never list something you have decided is fine. Ignore [BLANK: ...] gaps: Alex fills those himself.
@@ -115,7 +115,8 @@ def fix_and_recheck(cur, flagged: list[dict], post, today: str) -> list[dict]:
             continue
         said = (answer.get("said") or "").strip()
         for d in drafts:  # a supplier email can change while the reply doesn't
-            cur.execute("""select d.id, d.item_id, d.role, m.updated_at::text as version, m.body_text, m.to_emails, m.subject
+            cur.execute("""select d.id, d.item_id, d.role, m.updated_at::text as version, m.body_text, m.to_emails, m.subject,
+                                    m.personalization->'attachments' as files
                              from relay_draft d join mail_message m on m.id = d.mail_message_id where d.id = %s""", (d["id"],))
             new = cur.fetchone()
             if not new:
@@ -148,6 +149,7 @@ def save(cur, draft: dict, checks: dict) -> None:
 def drafts_to_check(cur, limit: int, item: str | None) -> list[dict]:
     cur.execute(
         """select d.id, d.item_id, d.role, m.updated_at::text as version, m.body_text, m.to_emails, m.subject,
+                  m.personalization->'attachments' as files,
                   exists (select 1 from jsonb_array_elements(d.history) h where h->>'by' = 'alex') as alex_edited
              from relay_draft d join mail_message m on m.id = d.mail_message_id join relay_item i on i.id = d.item_id
              join crm_users u on u.id = i.owner_id
@@ -188,7 +190,8 @@ def check_one(draft: dict, post, today: str, writer_note: str | None = None) -> 
     for d in state.get("drafts") or []:  # the draft under check is shown on its own below
         if d.get("id") == draft["id"]:
             d["body"] = "(the draft being checked)"
-    prompt = PROMPT.format(state=json.dumps(state, ensure_ascii=False, default=str)[:60000], to=", ".join(draft["to_emails"] or []),
+    files = ", ".join(f.get("filename", "") for f in (draft.get("files") or []) if isinstance(f, dict)) or "none"
+    prompt = PROMPT.format(state=json.dumps(state, ensure_ascii=False, default=str)[:60000], to=", ".join(draft["to_emails"] or []), files=files,
                            subject=draft["subject"] or "", body=draft["body_text"][:6000], today=today,
                            writer=(f"The writer went over the earlier concerns and says this (it can see Alex's calendar and the attachments, "
                                    f"which you can't; take its facts about those as given):\n---\n{writer_note[:1500]}\n---\n\n" if writer_note else ""))

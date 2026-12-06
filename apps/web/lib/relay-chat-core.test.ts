@@ -28,7 +28,7 @@ describe("draft flags", () => {
     const body = "Hi Fabio,\n\n[BLANK: does tomorrow, Tue 1 Dec, 15:05 work] Please see the PO attached.";
     expect(draftFlags(body, "2026-11-30T13:00:00Z", now)).toEqual([
       CALL_GAP_FLAG, "says today or tomorrow, but was written on an earlier day",
-      "mentions an attachment: Relay can't attach files yet",
+      "says something is attached, but nothing is",
     ]);
     expect(draftFlags("Hi Carl, the i4 pack is unlocked.", "2026-12-05T08:00:00Z", now)).toEqual([]);
     expect(relativeDay("Speak tomorrow", "2026-12-05T08:00:00Z", now)).toBe(false);
@@ -65,5 +65,12 @@ describe("finding a person by name", () => {
     expect(addressForms(["andrew", "stock"])).toContain("astock");
     expect(addressForms(["lubomir", "vojta"])).toContain("vojta.lubomir");
     expect(addressForms(["fabio"])).toEqual([]);
+  });
+});
+
+describe("attachments", () => {
+  it("warns only when a draft says attached and carries no file", () => {
+    expect(draftFlags("Please see the report attached.", "2026-12-05T08:00:00Z", now, 0)).toEqual(["says something is attached, but nothing is"]);
+    expect(draftFlags("Please see the report attached.", "2026-12-05T08:00:00Z", now, 1)).toEqual([]);
   });
 });

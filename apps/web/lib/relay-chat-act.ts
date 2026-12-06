@@ -7,6 +7,8 @@ import { editRelayDraft, markDone, RELAY_OWNER_EMAIL, RelayError, updateRelayIte
 import { CHAT_HOLD_SECONDS, MAX_CHAT_SEND, approvalProblems, parseLondonTime, sendProblems } from "./relay-chat-act-core";
 import { draftFlags } from "./relay-chat-core";
 import { startDesk, waitForDesk } from "./relay-desk";
+import { attachFile } from "./relay-files";
+import { attachStockList, detachFile, suggestStockFilters } from "./relay";
 import { parseFills, unfilledGaps } from "./relay-price-core";
 import { addTurn, cancelAll, draftRows, isSent, sendWithLinked, setLinked, type TalkRow } from "./relay-talk";
 
@@ -29,7 +31,7 @@ export async function chatOwner(): Promise<Owner> {
   return owner;
 }
 
-type ApprovalRow = { id: string; approved_version: string | null; approved_note: string | null; must_fix: string[] | null };
+type ApprovalRow = { id: string; approved_version: string | null; approved_note: string | null; must_fix: string[] | null; files: number };
 
 /** The drafts of an email that would go on "send": the reply and the linked emails ticked to go, unsent. */
 async function going(itemId: string, ownerId: string): Promise<TalkRow[]> {
@@ -41,7 +43,7 @@ async function going(itemId: string, ownerId: string): Promise<TalkRow[]> {
 async function approvals(ids: string[]): Promise<Map<string, ApprovalRow>> {
   if (!ids.length) return new Map();
   const rows = await queryPg<ApprovalRow>(
-    `select d.id, d.approved_version, d.approved_note,
+    `select d.id, d.approved_version, d.approved_note, coalesce(jsonb_array_length(m.personalization->'attachments'), 0)::int as files,
             case when d.checked_version = m.updated_at::text then array(select jsonb_array_elements_text(coalesce(d.checks->'must_fix', '[]'::jsonb))) end as must_fix
        from relay_draft d join mail_message m on m.id = d.mail_message_id where d.id = any($1)`, [ids]);
   return new Map(rows.map((r) => [r.id, r]));
@@ -59,7 +61,7 @@ async function readiness(rows: TalkRow[]) {
     const a = found.get(r.id);
     return {
       row: r, label: label(r), approval: a,
-      wrong: [...draftFlags(r.body_text ?? "", r.updated_at, now), ...(a?.must_fix ?? []).filter((m) => !m.startsWith("A call time is left as a gap"))],
+      wrong: [...draftFlags(r.body_text ?? "", r.updated_at, now, a?.files ?? 0), ...(a?.must_fix ?? []).filter((m) => !m.startsWith("A call time is left as a gap"))],
       gaps: unfilledGaps(main, parseFills(r.fills)),
     };
   });
@@ -229,6 +231,24 @@ export async function chatAct(tool: string, raw: unknown): Promise<unknown> {
     case "relay_skip": return skip(owner, need("draft_id"));
     case "relay_done": return done(owner, need("item_id"));
     case "relay_snooze": return snooze(owner, need("item_id"), need("until"));
+    case "relay_attach": {
+      const draftId = need("draft_id");
+      const [row] = await queryPg<{ item_id: string }>("select item_id from relay_draft where id = $1", [draftId]);
+      const done = await attachFile(owner.id, draftId, need("message_id"), need("file"), str("name") || null, dryRun);
+      if (!dryRun && row) await addTurn(row.item_id, owner.id, "relay", `Attached "${String(done.file)}" in Alex's Claude chat${done.cleaned ? " (a cleaned copy)" : ""}.`, "all", null);
+      return done;
+    }
+    case "relay_detach": {
+      const draftId = need("draft_id");
+      await detachFile(draftId, owner.id, need("sha256"));
+      return { detached: true };
+    }
+    case "relay_attach_stock": {
+      const draftId = need("draft_id");
+      const filters = await suggestStockFilters(draftId, owner.id);
+      if (dryRun) return { would_attach_stock_list: filters, dry_run: true };
+      return attachStockList(draftId, owner.id, filters);
+    }
     case "relay_edit": {
       const replace = args.replace && typeof args.replace === "object" ? args.replace as { from?: unknown; to?: unknown } : null;
       return edit(owner, need("item_id"), {
