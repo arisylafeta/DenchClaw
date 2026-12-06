@@ -7,7 +7,7 @@ import { addressesOf } from "./relay-people";
 import { listWaiting } from "./relay-rank";
 import type { RankBand } from "./relay-rank-core";
 import { draftRows } from "./relay-talk";
-import { cardSummary, clip, draftChecks, draftFlags, draftGaps, draftStatus } from "./relay-chat-core";
+import { addressForms, cardSummary, clip, draftChecks, draftFlags, draftGaps, draftStatus } from "./relay-chat-core";
 
 /**
  * Relay for Alex's own Claude chats, the reading part: his morning list (who is waiting, best first, with every draft
@@ -161,19 +161,38 @@ export async function chatInbox(ownerId: string, limit = 15) {
   };
 }
 
+/**
+ * The addresses behind a name or company, from the CRM: everyone whose name, or whose company's name, has every word
+ * asked for ("Andrew Stock" is astock@gogreenraven.com, a name Relay had only as "Astock").
+ */
+async function crmAddresses(words: string[]): Promise<string[]> {
+  if (!words.length) return [];
+  const rows = await queryPg<{ email: string }>(
+    `select distinct lower(p.email) as email from crm_people p left join crm_companies c on c.id = p.company_id
+      where coalesce(p.email, '') <> ''
+        and ((select bool_and(lower(coalesce(p.full_name, '')) like '%' || w || '%') from unnest($1::text[]) w)
+          or (select bool_and(lower(coalesce(c.name, '')) like '%' || w || '%') from unnest($1::text[]) w))
+      limit 20`, [words]).catch(() => []);
+  return rows.map((r) => r.email);
+}
+
 /** Everything on one person or company: their addresses, their emails in Relay (open first) and Alex's threads with them. */
 export async function chatPerson(ownerId: string, who: string, about = "") {
   const q = who.trim().toLowerCase();
-  const addresses = q.includes("@") ? await addressesOf(ownerId, q) : [];
+  const words = q.includes("@") ? [] : q.split(/[\s,]+/).filter((w) => w.length >= 2);
+  const found = q.includes("@") ? [q] : await crmAddresses(words);
+  const addresses = [...new Set((await Promise.all(found.map((a) => addressesOf(ownerId, a)))).flat().map((a) => a.toLowerCase()))];
+  // By address (theirs, from the CRM), or by every word of the name in Relay's own name, company and address.
   const items = await queryPg<ItemRow & { company: string | null; contact_type: string | null; updated_at: string }>(
     `select id, counterpart_name, counterpart_email, headline, context, last_message, tab, status, waiting_since, mail_thread_id,
             overdue_since, company, contact_type, updated_at
        from relay_item
       where owner_id = $1::uuid and (lower(counterpart_email) = any($2)
-         or ($3 <> '' and lower(coalesce(counterpart_name, '') || ' ' || coalesce(company, '') || ' ' || coalesce(counterpart_email, '')) like '%' || $3 || '%'))
+         or split_part(lower(coalesce(counterpart_email, '')), '@', 1) = any($4)
+         or (cardinality($3::text[]) > 0 and (select bool_and(lower(coalesce(counterpart_name, '') || ' ' || coalesce(company, '') || ' ' || coalesce(counterpart_email, '')) like '%' || w || '%') from unnest($3::text[]) w)))
       order by (status in ('open', 'review')) desc, updated_at desc limit 12`,
-    [ownerId, addresses, q.includes("@") ? "" : q]);
-  const threads = await findThreads(ownerId, "", who, about, 8);
+    [ownerId, addresses, words, addressForms(words)]);
+  const threads = await findThreads(ownerId, "", addresses[0] ?? items[0]?.counterpart_email ?? who, about, 8);
   return {
     addresses: addresses.length ? addresses : [...new Set(items.map((i) => (i.counterpart_email ?? "").toLowerCase()).filter(Boolean))],
     emails: items.map((it) => ({

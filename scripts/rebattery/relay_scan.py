@@ -347,6 +347,63 @@ def deadline_due(text: str | None, sent: dt.datetime) -> dt.date | None:
     return _resolve_date(word, sent.date()) or sent.date()
 
 
+WHEN = re.compile(
+    r"\b(tomorrow(?!['’]s)|this week|end of (the )?week|next week(?! or two)|(by|on|until|end of) (mon|tues|wednes|thurs|fri)day|"
+    r"(by|on|until) (the )?\d{1,2}(st|nd|rd|th)? (jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*)\b", re.I)
+SENTENCE = re.compile(r"[^.?!\n]+[.?!]?")
+
+
+def next_working_day(d: dt.date) -> dt.date:
+    d += dt.timedelta(days=1)
+    while d.weekday() >= 5:
+        d += dt.timedelta(days=1)
+    return d
+
+
+def _chase_date(phrase: str, sent: dt.date) -> dt.date | None:
+    """When to chase if a time named in an email passes in silence: the working day after it. "Next week" is chased on
+    its Tuesday, giving them the Monday (Alex, 6 Dec: "sign next week" should not wait 7 working days)."""
+    p = phrase.lower()
+    if "next week" in p:
+        monday = sent + dt.timedelta(days=7 - sent.weekday())
+        return monday + dt.timedelta(days=1)
+    if "this week" in p or "end of the week" in p or "end of week" in p:
+        friday = sent + dt.timedelta(days=(4 - sent.weekday()) % 7)
+        return next_working_day(friday)
+    due = _resolve_date(re.sub(r"\b(\d{1,2})(st|nd|rd|th)?\b", r"\1", p.replace("the ", "")), sent)
+    return next_working_day(due) if due else None
+
+
+ASKING = re.compile(r"\?|\b(could you|can you|would you|can we|could we|would it be possible|let me know|please|are you free|"
+                    r"does .{0,40} work|is there a time)\b", re.I)
+
+
+def _ahead(due: dt.date | None, sent: dt.date) -> dt.date | None:
+    """Only a time still ahead when the email was sent, and within three weeks ("on 13 July" is history, not a deadline)."""
+    return due if due and sent < due <= sent + dt.timedelta(days=21) else None
+
+
+def chase_due(trailing: list[dict], last_in: dict | None) -> tuple[dt.date, str] | None:
+    """The earliest time-named chase in a thread where we wrote last: a time Alex asked for (a question or request) in his emails since their
+    last ("can we sign next week?", "could you confirm by Friday?"), or a time they promised in that last email ("I'll
+    come back to you Monday"). Alex's own promises ("I'll send it tomorrow") are his to keep, not theirs, and don't count.
+    (date, what was said), or None."""
+    found: list[tuple[dt.date, str]] = []
+    for m in trailing:
+        for sentence in SENTENCE.findall(m.get("text") or ""):
+            if WHEN.search(sentence) and ASKING.search(sentence) and not PROMISE.search(sentence):
+                due = _ahead(_chase_date(WHEN.search(sentence).group(0), m["at"].date()), m["at"].date())
+                if due:
+                    found.append((due, f'you said "{sentence.strip()[:100]}" on {m["at"].strftime("%a %-d %b")}'))
+    if last_in:
+        for sentence in SENTENCE.findall(last_in.get("text") or ""):
+            if PROMISE.search(sentence) and WHEN.search(sentence):
+                due = _ahead(_chase_date(WHEN.search(sentence).group(0), last_in["at"].date()), last_in["at"].date())
+                if due:
+                    found.append((due, f'they said "{sentence.strip()[:100]}" on {last_in["at"].strftime("%a %-d %b")}'))
+    return min(found) if found else None
+
+
 # ---------- classification ----------
 
 def replies_to_us(m: dict, messages: list[dict]) -> bool:
@@ -511,6 +568,11 @@ def classify_thread(msgs: list[dict], ctx: dict, now: dt.datetime, days: int = 1
     nudges = len(trailing) - 1
     if nudges >= 2:
         return {**out, "tab": "other", "reason": f"{nudges} unanswered nudges, stopped chasing", "waiting_since": first_out["at"]}
+    # A time named in the thread (Alex's "can we sign next week?", their "I'll come back Monday") that has passed in silence
+    # brings it back then, even before the usual 4 or 7 working days.
+    chase = chase_due(trailing, next((m for m in reversed(msgs) if m["direction"] == "inbound"), None))
+    if chase and now.date() >= chase[0]:
+        return {**out, "tab": "follow", "reason": f"{chase[1]}; nothing since (chase due {chase[0].isoformat()})", "waiting_since": first_out["at"]}
     if not any(asks_something(m.get("text")) for m in trailing):
         return {**out, "tab": None, "reason": "owner replied, nothing asked", "done_reason": "replied"}
     need = follow_threshold(ctx.get("contact_type"), bool(ctx.get("deal_linked")))
@@ -714,6 +776,21 @@ def load_contact_maps(cur, owner_id: str, since: dt.datetime) -> tuple[dict, dic
             if e and (e not in last_from or r["at"] > last_from[e]):
                 last_from[e] = r["at"]
     return last_to, last_from, last_new_to
+
+
+def refresh_names(cur, owner_id: str) -> int:
+    """A name Relay made up from the address ("Astock") gives way to the CRM's ("Andrew Stock") once the contact is added,
+    on every item, so cards and look-ups by name find them. A sender's own display name is left alone."""
+    cur.execute("""select i.id, i.counterpart_email, i.counterpart_name, p.full_name from relay_item i
+                     join crm_people p on lower(p.email) = lower(i.counterpart_email)
+                    where i.owner_id = %s::uuid and coalesce(p.full_name, '') <> '' and i.counterpart_name is distinct from p.full_name""",
+                (owner_id,))
+    changed = 0
+    for r in cur.fetchall():
+        if r["counterpart_name"] is None or r["counterpart_name"] == name_from_email(r["counterpart_email"]):
+            cur.execute("update relay_item set counterpart_name = %s where id = %s", (r["full_name"], r["id"]))
+            changed += 1
+    return changed
 
 
 def load_people(cur, emails: list[str]) -> dict[str, dict]:
@@ -1466,6 +1543,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.apply:
             if ops:
                 apply_ops(conn, owner_id, ops)
+            refresh_names(cur, owner_id)
             record_scan(cur, owner_id, synced, errors)
             conn.commit()
 

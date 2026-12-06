@@ -897,3 +897,64 @@ def test_a_dropped_email_stays_dropped_only_if_the_reply_check_agrees(tmp_path):
     model = lambda prompt: json.dumps([{"key": "k1", "reply": True, "why": "asks for more information"}, {"key": "k2", "reply": False, "why": "a thanks"}])
     rs.check_unsure(rows, model, NOW, save=False, path=tmp_path / "checks.json")
     assert [(r["done_reason"], r["tab"]) for r in rows] == [("dropped", None), ("expired", None)]
+
+
+# ---------- chase by a named time (Alex, 6 Dec: Andrew's "sign next week") ----------
+
+UTC_ = dt.timezone.utc
+
+
+def _at(y, mo, d, h=12):
+    return dt.datetime(y, mo, d, h, tzinfo=UTC_)
+
+
+def test_chase_dates_from_real_phrases():
+    thu = dt.date(2026, 12, 3)
+    assert rs._chase_date("next week", thu) == dt.date(2026, 12, 8)  # Tuesday, giving them the Monday
+    assert rs._chase_date("by Friday", thu) == dt.date(2026, 12, 7)  # Monday after
+    assert rs._chase_date("this week", thu) == dt.date(2026, 12, 7)
+    assert rs._chase_date("tomorrow", thu) == dt.date(2026, 12, 7)  # due Fri, chased Mon
+    assert rs._chase_date("by the 10th Dec", thu) == dt.date(2026, 12, 11)
+    assert rs._chase_date("on Monday", thu) == dt.date(2026, 12, 8)
+
+
+def test_andrew_comes_back_on_the_tuesday_after_sign_next_week():
+    msgs = [msg("inbound", _at(2026, 12, 3, 2), "Here is how it works: my customer signs, then we sign with you.", frm="astock@gogreenraven.com"),
+            msg("outbound", _at(2026, 12, 3, 14), "That process works for us. Can we sign next week? There's other interest and the seller wants to move.",
+                to=["astock@gogreenraven.com"])]
+    early = rs.classify_thread(msgs, ctx(), _at(2026, 12, 7, 18))
+    assert early["tab"] is None and early["done_reason"] == "replied"
+    due = rs.classify_thread(msgs, ctx(), _at(2026, 12, 8, 9))
+    assert due["tab"] == "follow" and 'you said "Can we sign next week?" on Thu 3 Dec' in due["reason"]
+
+
+def test_their_promise_counts_but_alexs_own_promise_does_not():
+    theirs = [msg("inbound", _at(2026, 12, 2), "Thanks Alex. I'll come back to you on Friday with the numbers."),
+              msg("outbound", _at(2026, 12, 2, 15), "Great, thanks. Speak soon.")]
+    r = rs.classify_thread(theirs, ctx(), _at(2026, 12, 7, 9))
+    assert r["tab"] == "follow" and r["reason"].startswith('they said "I\'ll come back to you on Friday')
+    ours = [msg("inbound", _at(2026, 12, 2), "Could you send the test report?"),
+            msg("outbound", _at(2026, 12, 2, 15), "Sure, I'll send it tomorrow once I have it from the seller.")]
+    assert rs.classify_thread(ours, ctx(), _at(2026, 12, 7, 9))["tab"] is None  # Alex's promise is his to keep
+
+
+def test_history_and_plain_statements_are_not_deadlines():
+    sent = _at(2026, 12, 2)
+    for text in ["When I first contacted you on 13 July, I asked for a box.", "Thanks for your time on Friday, great to catch up.",
+                 "Inverters (4 pallets): being collected on Monday 7 December.", "Looking forward to speaking on Monday.",
+                 "Free for a call in the next week or two?", "Could we discuss on tomorrow's call how we'd handle it?"]:
+        assert rs.chase_due([msg("outbound", sent, text)], None) is None, text
+    assert rs.chase_due([msg("outbound", sent, "Could we get your quote by end of day tomorrow at the latest?")], None)[0] == dt.date(2026, 12, 4)
+
+
+def test_a_made_up_name_gives_way_to_the_crm_name():
+    class Cur:
+        def __init__(self):
+            self.updates = []
+        def execute(self, sql, params):
+            self.updates += [params] if sql.startswith("update") else []
+        def fetchall(self):
+            return [{"id": "i1", "counterpart_email": "astock@gogreenraven.com", "counterpart_name": "Astock", "full_name": "Andrew Stock"},
+                    {"id": "i2", "counterpart_email": "fabio.papa3@ivecogroup.com", "counterpart_name": "PAPA Fabio 3 (Iveco Group)", "full_name": "Fabio Papa"}]
+    cur = Cur()
+    assert rs.refresh_names(cur, "owner") == 1 and cur.updates == [("Andrew Stock", "i1")]  # his own display name stays

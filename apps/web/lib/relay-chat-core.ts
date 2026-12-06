@@ -85,6 +85,13 @@ export function draftChecks(body: string, now: Date): string[] {
   return past.length ? [`mentions past ${past.length === 1 ? "date" : "dates"}: ${past.join(", ")}, fine if it's about what already happened`] : [];
 }
 
+/** The usual address forms of a full name: "Brian Dargan" as bdargan@, brian.dargan@, briandargan@, brian_dargan@, dargan.brian@. */
+export function addressForms(words: string[]): string[] {
+  if (words.length < 2) return [];
+  const [first, last] = [words[0], words[words.length - 1]];
+  return [`${first[0]}${last}`, `${first}.${last}`, `${first}${last}`, `${first}_${last}`, `${last}.${first}`, `${first}.${last[0]}`];
+}
+
 export function clip(text: string | null | undefined, max: number): string {
   const t = (text ?? "").replace(/\s+\n/g, "\n").trim();
   return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;

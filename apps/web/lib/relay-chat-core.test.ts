@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CALL_GAP_FLAG, cardSummary, clip, draftChecks, draftFlags, draftGaps, draftStatus, pastDates, relativeDay } from "./relay-chat-core";
+import { addressForms, CALL_GAP_FLAG, cardSummary, clip, draftChecks, draftFlags, draftGaps, draftStatus, pastDates, relativeDay } from "./relay-chat-core";
 
 const now = new Date("2026-12-05T10:00:00Z");
 
@@ -56,5 +56,14 @@ describe("gaps and the card line", () => {
     expect(cardSummary("ready", 0, 1)).toBe("ready · 1 needs you");
     expect(cardSummary("ready", 2, 1)).toBe("2 wrong · 1 needs you");
     expect(cardSummary("stale", 2, 1)).toBe("stale");
+  });
+});
+
+describe("finding a person by name", () => {
+  it("tries the usual address forms of a full name", () => {
+    expect(addressForms(["brian", "dargan"])).toContain("bdargan");
+    expect(addressForms(["andrew", "stock"])).toContain("astock");
+    expect(addressForms(["lubomir", "vojta"])).toContain("vojta.lubomir");
+    expect(addressForms(["fabio"])).toEqual([]);
   });
 });
