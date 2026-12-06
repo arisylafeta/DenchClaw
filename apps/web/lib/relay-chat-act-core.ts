@@ -4,6 +4,7 @@
  */
 import { createHash } from "node:crypto";
 import { londonWallToUtc } from "./relay-send-time";
+import { isSenderKey, SENDERS, type SenderKey } from "./relay-senders";
 
 /** At most this many emails go in one "send" from the chat. */
 export const MAX_CHAT_SEND = 15;
@@ -80,4 +81,10 @@ export function readTokenProblem(given: string, expected: string): string | null
   if (!given) { return "Read the email first: call relay_email for this item and pass its read_token. It shows the whole thread, everyone on it (cc too) and what was already said."; }
   if (given !== expected) { return "The thread has changed since you read it (a new email came in). Call relay_email again and pass the new read_token."; }
   return null;
+}
+
+/** "send this one from supply@": who a draft goes from, by key ("alex", "buy", "supply", "hello") or address. */
+export function senderKeyOf(value: string): SenderKey | null {
+  const v = value.trim().toLowerCase().replace(/@.*$/, "").replace(/@$/, "");
+  return isSenderKey(v) ? v : (SENDERS.find((s) => s.address === value.trim().toLowerCase())?.key ?? null);
 }

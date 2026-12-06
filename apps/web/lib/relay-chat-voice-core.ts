@@ -1,3 +1,5 @@
+import { isTeamSender, swapSignOff } from "./relay-senders";
+
 /**
  * Writing as Alex in his Claude chat, the pure part: the email rules (from his 102 drafts in "Emails - Drafting" and his
  * edits of them, 30 Oct to 4 Dec 2026, and the Lime reply of 9 Dec: read the thread, gist versus his words) and picking the edit pairs and portfolio entries that fit one email.
@@ -36,7 +38,8 @@ export type PortfolioEntry = { name: string; kind: string; text: string };
 /** A first email to someone gets the cold and intro examples; an ongoing relationship the follow-up and intro ones. */
 export function pickPortfolio(entries: PortfolioEntry[], firstTouch: boolean, k = 2): PortfolioEntry[] {
   const want = firstTouch ? /cold|first touch|intro/i : /follow|intro|relationship|after a call|thanks/i;
-  return entries.filter((e) => want.test(e.kind)).slice(0, k);
+  const firstOnly = /cold|first touch/i; // a cold email's moves don't suit someone Alex already writes to
+  return entries.filter((e) => want.test(e.kind) && (firstTouch || !firstOnly.test(e.kind))).slice(0, k);
 }
 
 /** Email text from a chat: plain text, as Alex writes (no markdown bold, headings or code marks slip into an email). */
@@ -44,3 +47,18 @@ export function plainEmail(body: string): string {
   return body.replace(/\*\*(.+?)\*\*/g, "$1").replace(/__(.+?)__/g, "$1").replace(/^#{1,6}\s+/gm, "").replace(/`([^`]+)`/g, "$1")
     .replace(/^\s*[•·]\s+/gm, "- ").replace(/\n{3,}/g, "\n\n").trim();
 }
+
+/**
+ * The sign-off that matches who an email is from: buy@ and supply@ sign as "The ReBattery team", Alex's own addresses as
+ * "Alex". A chat that slips (a team email signed "Alex") is put right.
+ */
+export function signOffFor(body: string, identity: string | null | undefined): string {
+  return swapSignOff(swapSignOff(body, false), isTeamSender(identity));
+}
+
+/** The rules for writing from a team inbox (buy@, supply@), on top of Alex's voice. */
+export const TEAM_INBOX_RULES = [
+  "This email goes from a ReBattery team inbox, not from Alex: write as \"we\", never \"I\" for Alex, never \"I'm Alex\" or his title.",
+  "Sign off with the usual closing line, then \"The ReBattery team\" on its own line.",
+  "Keep Alex's habits otherwise: plain, short, polite asks.",
+];

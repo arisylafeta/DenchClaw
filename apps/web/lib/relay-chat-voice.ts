@@ -5,7 +5,8 @@ import { voiceFor } from "./relay";
 import { stripQuoted } from "./relay-context-core";
 import { readLessons } from "./relay-lessons";
 import { addressesOf } from "./relay-people";
-import { CHAT_EMAIL_RULES, pickEdits, pickPortfolio, type EditPair, type PortfolioEntry } from "./relay-chat-voice-core";
+import { CHAT_EMAIL_RULES, pickEdits, pickPortfolio, TEAM_INBOX_RULES, type EditPair, type PortfolioEntry } from "./relay-chat-voice-core";
+import { isTeamSender } from "./relay-senders";
 
 /**
  * Everything Alex's Claude chat needs to write an email the way "Emails - Drafting" did, for one email: his voice guide,
@@ -48,11 +49,21 @@ export async function chatVoice(ownerId: string, itemId: string) {
   const [item] = await queryPg<{ counterpart_email: string | null; situation: string | null; contact_type: string | null; last_message: { text?: string } | null }>(
     "select counterpart_email, situation, contact_type, last_message from relay_item where id = $1 and owner_id = $2::uuid", [itemId, ownerId]);
   if (!item) return { error: "That email isn't in Relay." };
+  // Who the reply goes from: its draft's sender, else the inbox their email came to (buy@ and supply@ write as the team).
+  const [sender] = await queryPg<{ identity_key: string | null; from_email: string | null }>(
+    `select m.identity_key, m.from_email from relay_draft d join mail_message m on m.id = d.mail_message_id
+      where d.item_id = $1 and d.role = 'primary' and d.state in ('draft', 'gmail') limit 1`, [itemId]).catch(() => []);
+  const [inbox] = sender ? [] : await queryPg<{ to: string }>(
+    `select lower(a) as to from relay_item i join mail_message m on m.thread_id = i.mail_thread_id, unnest(coalesce(m.to_emails, '{}')) a
+      where i.id = $1 and m.direction = 'inbound' and lower(a) in ('buy@rebattery.io', 'supply@rebattery.io') limit 1`, [itemId]).catch(() => []);
+  const key = sender?.identity_key ?? (inbox ? inbox.to.split("@")[0] : "alex");
+  const team = isTeamSender(key);
   const [voice, lessons, past, pairs, entries] = await Promise.all([
     voiceFor(ownerId, item, item.last_message?.text ?? ""), readLessons(), toPerson(ownerId, item.counterpart_email), edits(), portfolio(),
   ]);
   return {
-    rules: CHAT_EMAIL_RULES,
+    from: sender?.from_email ?? (inbox?.to ?? "alex@rebattery.io"),
+    rules: team ? [...TEAM_INBOX_RULES, ...CHAT_EMAIL_RULES] : CHAT_EMAIL_RULES,
     voice_guide: voice?.guide ?? null,
     this_kind_of_email: voice?.card ?? null,
     his_replies_to_similar_emails: voice?.examples ?? [],

@@ -34,17 +34,21 @@ ACT_TOOLS: list[dict[str, Any]] = [
      "way the approval drops: show him the result and ask for \"ok\" again. Nothing is sent.",
      "inputSchema": _schema({"item_id": _ITEM, "draft_id": _S, "replace": {"type": "object", "properties": {"from": _S, "to": _S}},
                              "instruction": _S, "dry_run": _DRY}, ["item_id"]), "annotations": CHANGE},
+    {"name": "relay_from", "description": "Changes who a draft goes from: from is alex, buy, supply or hello (or the address). Defaults to the email's "
+     "reply; draft_id for another draft. Uses Relay's own switch: the sign-off changes with it (\"The ReBattery team\" for buy@ and supply@), and it "
+     "is refused while a send is waiting. The approval drops: show it and ask for ok again. Nothing is sent.",
+     "inputSchema": _schema({"item_id": _ITEM, "from": _S, "draft_id": _S, "dry_run": _DRY}, ["item_id", "from"]), "annotations": CHANGE},
     {"name": "relay_write", "description": "Saves the reply you wrote with Alex as Relay's reply to this email (alex_words true only when he wrote out or "
      "pasted the email himself, never for a gist you wrote up). Needs read_token from relay_email: read the thread first. Replaces the old reply "
-     "(Undo keeps it). Plain text; bold and markdown are removed. Same checks as Relay's writer (buyer/supplier details, "
-     "prices). The approval drops: show it and ask for ok. Nothing is sent.",
-     "inputSchema": _schema({"item_id": _ITEM, "read_token": _S, "body": _S, "subject": _S, "alex_words": {"type": "boolean"}, "dry_run": _DRY},
+     "(Undo keeps it). Plain text; bold and markdown are removed. from: alex, buy, supply or hello (default: as the reply is now). Same checks as "
+     "Relay's writer (buyer/supplier details, prices). The approval drops: show it and ask for ok. Nothing is sent.",
+     "inputSchema": _schema({"item_id": _ITEM, "read_token": _S, "body": _S, "subject": _S, "from": _S, "alex_words": {"type": "boolean"}, "dry_run": _DRY},
                            ["item_id", "read_token", "body"]), "annotations": CHANGE},
     {"name": "relay_add_email", "description": "Adds an email that goes with this one (to a supplier, partner or anyone else), written in the chat: "
      "to, to_kind (buyer, supplier or other), subject, body, on_thread (reply on their thread with Alex) and send_mode (with_reply by default). "
-     "Needs read_token from relay_email. Same checks as Relay's writer. Nothing is sent.",
+     "Needs read_token from relay_email. from: alex, buy, supply or hello (default: the reply's sender). Same checks as Relay's writer. Nothing is sent.",
      "inputSchema": _schema({"item_id": _ITEM, "read_token": _S, "to": _S, "to_kind": _S, "subject": _S, "body": _S, "on_thread": {"type": "boolean"}, "send_mode": _S,
-                             "send_at": _S, "why": _S, "alex_words": {"type": "boolean"}, "dry_run": _DRY}, ["item_id", "read_token", "to", "subject", "body"]), "annotations": CHANGE},
+                             "send_at": _S, "why": _S, "from": _S, "alex_words": {"type": "boolean"}, "dry_run": _DRY}, ["item_id", "read_token", "to", "subject", "body"]), "annotations": CHANGE},
     {"name": "relay_attach", "description": "Attaches a file to a draft, from relay_files (message_id and file). A file someone sent us that goes to "
      "anyone else is cleaned of who sent it first (names, company, contacts, test-report ids, QR codes) and the answer lists preview images of the "
      "cleaned pages: Read them and show Alex before he says ok. Word or Excel from a third party is refused. name: a neutral filename for a cleaned copy. "

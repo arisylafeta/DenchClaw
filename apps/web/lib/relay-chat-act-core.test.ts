@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalProblems, MAX_CHAT_SEND, parseLondonTime, readToken, readTokenProblem, sendProblems } from "./relay-chat-act-core";
+import { approvalProblems, MAX_CHAT_SEND, parseLondonTime, readToken, readTokenProblem, senderKeyOf, sendProblems } from "./relay-chat-act-core";
 
 const same = (a: string, b: string) => a === b;
 
@@ -53,5 +53,14 @@ describe("reading before writing", () => {
     expect(readTokenProblem("", now)).toMatch(/call relay_email/);
     expect(readTokenProblem(readToken(secret, "item-1", "2026-12-01T00:00:00Z"), now)).toMatch(/changed since you read it/);
     expect(readTokenProblem(now, now)).toBeNull();
+  });
+});
+
+describe("who it's from", () => {
+  it("reads supply@, buy@, a full address or a key", () => {
+    expect(senderKeyOf("supply@")).toBe("supply");
+    expect(senderKeyOf("buy@rebattery.io")).toBe("buy");
+    expect(senderKeyOf(" Alex ")).toBe("alex");
+    expect(senderKeyOf("sales@")).toBeNull();
   });
 });

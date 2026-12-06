@@ -4,12 +4,13 @@ import { accessSync, constants } from "node:fs";
 import { identitySignatures, sameVersion, splitCopy } from "./mail-draft-actions";
 import { queryPg } from "./postgres";
 import { editRelayDraft, markDone, readRelayItem, RELAY_OWNER_EMAIL, RelayError, updateRelayItem } from "./relay";
-import { CHAT_HOLD_SECONDS, MAX_CHAT_SEND, approvalProblems, parseLondonTime, readTokenProblem, sendProblems } from "./relay-chat-act-core";
+import { CHAT_HOLD_SECONDS, MAX_CHAT_SEND, approvalProblems, parseLondonTime, readTokenProblem, senderKeyOf, sendProblems } from "./relay-chat-act-core";
 import { readTokenFor } from "./relay-read";
 import { draftFlags } from "./relay-chat-core";
 import { chatDeskWrite, startDesk, waitForDesk } from "./relay-desk";
 import { attachFile } from "./relay-files";
-import { attachStockList, detachFile, suggestStockFilters } from "./relay";
+import { attachStockList, changeSender, detachFile, suggestStockFilters } from "./relay";
+import { SENDERS, type SenderKey } from "./relay-senders";
 import { parseFills, unfilledGaps } from "./relay-price-core";
 import { addTurn, cancelAll, draftRows, isSent, sendWithLinked, setLinked, type TalkRow } from "./relay-talk";
 
@@ -68,7 +69,26 @@ async function readiness(rows: TalkRow[]) {
   });
 }
 
-const summary = (r: TalkRow) => ({ draft_id: r.id, kind: r.role === "primary" ? "reply" : "goes with it", to: r.to_emails, subject: r.subject, version: r.updated_at });
+const summary = (r: TalkRow) => ({ draft_id: r.id, kind: r.role === "primary" ? "reply" : "goes with it", from: r.from_email, to: r.to_emails, subject: r.subject, version: r.updated_at });
+
+/** Who a draft goes from now (its identity key). */
+async function senderOf(draftId: string): Promise<string | null> {
+  const [row] = await queryPg<{ identity_key: string | null }>(
+    "select m.identity_key from relay_draft d join mail_message m on m.id = d.mail_message_id where d.id = $1", [draftId]);
+  return row?.identity_key ?? null;
+}
+
+/** Moves a draft to another sender with Relay's own switch (version check, sign-off swap, refused while a send waits). */
+async function moveSender(owner: Owner, itemId: string, draftId: string, key: SenderKey, dryRun: boolean) {
+  const rows = await going(itemId, owner.id);
+  const row = rows.find((r) => r.id === draftId);
+  if (!row?.updated_at) throw new RelayError(404, "That draft isn't on this email.");
+  const address = SENDERS.find((s) => s.key === key)!.address;
+  if (dryRun) return { draft_id: draftId, would_send_from: address, now_from: row.from_email, dry_run: true };
+  await changeSender(draftId, owner.id, key, row.updated_at);
+  await addTurn(itemId, owner.id, "relay", `${label(row)} now goes from ${address} (Alex's Claude chat).`, "all", null);
+  return { draft_id: draftId, from: address };
+}
 
 /** "ok": approve the version of each draft going on this email, as it is now. "ok anyway" (anyway) over what is wrong. */
 export async function approve(owner: Owner, itemId: string, anyway: string | null, dryRun: boolean) {
@@ -242,25 +262,51 @@ export async function chatAct(tool: string, raw: unknown): Promise<unknown> {
     case "relay_skip": return skip(owner, need("draft_id"));
     case "relay_done": return done(owner, need("item_id"));
     case "relay_snooze": return snooze(owner, need("item_id"), need("until"));
+    case "relay_from": {
+      // "send this one from supply@": the draft (draft_id, or the email's reply) moves to that sender.
+      const itemId = need("item_id");
+      const key = senderKeyOf(need("from"));
+      if (!key) throw new RelayError(400, `Relay sends from ${SENDERS.map((s) => s.address).join(", ")}.`);
+      const draftId = str("draft_id") || (await going(itemId, owner.id)).find((r) => r.role === "primary")?.id;
+      if (!draftId) throw new RelayError(409, "There's no draft on this email to move.");
+      return moveSender(owner, itemId, draftId, key, dryRun);
+    }
     case "relay_write": {
       // The reply, written in the chat (or Alex's own words: alex_words). Replaces Relay's reply as one change, with Undo.
       const itemId = need("item_id");
       await requireRead(itemId, owner.id, str("read_token"));
+      const key = str("from") ? senderKeyOf(str("from")) : null;
+      if (str("from") && !key) throw new RelayError(400, `Relay sends from ${SENDERS.map((s) => s.address).join(", ")}.`);
+      const primary = (await going(itemId, owner.id).catch(() => [])).find((r) => r.role === "primary");
       const said = await chatDeskWrite(itemId, "relay_write_reply", { body: need("body"), subject: str("subject") || undefined,
-        reason: args.alex_words === true ? "Alex's words, in his Claude chat" : "Written in Alex's Claude chat" }, args.alex_words === true ? "alex" : "relay", dryRun);
+        reason: args.alex_words === true ? "Alex's words, in his Claude chat" : "Written in Alex's Claude chat" }, args.alex_words === true ? "alex" : "relay", dryRun,
+        key ?? (primary ? await senderOf(primary.id) : null));
       if (!dryRun) await addTurn(itemId, owner.id, "relay", args.alex_words === true ? "The reply now has Alex's own wording (from his Claude chat)." : "The reply was rewritten in Alex's Claude chat.", "all", null);
-      return { result: said };
+      const after = (await going(itemId, owner.id)).find((r) => r.role === "primary");
+      const moved = key && after && (await senderOf(after.id)) !== key ? await moveSender(owner, itemId, after.id, key, dryRun) : null;
+      return { result: said, ...(moved ? { from: moved } : {}) };
     }
     case "relay_add_email": {
       // An email that goes with this one (to a supplier, a partner, someone new), written in the chat.
       const itemId = need("item_id");
       await requireRead(itemId, owner.id, str("read_token"));
+      // Who it goes from: as asked, else the same sender as the reply.
+      const primary = (await going(itemId, owner.id).catch(() => [])).find((r) => r.role === "primary");
+      const key = str("from") ? senderKeyOf(str("from")) : ((primary ? await senderOf(primary.id) : null) as SenderKey | null);
+      if (str("from") && !key) throw new RelayError(400, `Relay sends from ${SENDERS.map((s) => s.address).join(", ")}.`);
+      const to = need("to");
       const said = await chatDeskWrite(itemId, "relay_add_email", {
-        to: need("to"), to_kind: str("to_kind") || "other", subject: need("subject"), body: need("body"), send_mode: str("send_mode") || "with_reply",
+        to, to_kind: str("to_kind") || "other", subject: need("subject"), body: need("body"), send_mode: str("send_mode") || "with_reply",
         send_at: str("send_at") || null, why: str("why") || "Written in Alex's Claude chat", on_thread: args.on_thread === true,
         ...(str("reply_on") ? { reply_on: str("reply_on") } : {}),
-      }, args.alex_words === true ? "alex" : "relay", dryRun);
-      return { result: said };
+      }, args.alex_words === true ? "alex" : "relay", dryRun, key);
+      if (dryRun || !key) return { result: said };
+      const [made] = await queryPg<{ id: string }>(
+        `select d.id from relay_draft d join mail_message m on m.id = d.mail_message_id
+          where d.item_id = $1 and d.role = 'follow' and d.state in ('draft', 'gmail') and lower($2) = any(select lower(a) from unnest(m.to_emails) a)
+          order by d.created_at desc limit 1`, [itemId, to]);
+      const moved = made && (await senderOf(made.id)) !== key ? await moveSender(owner, itemId, made.id, key, false) : null;
+      return { result: said, ...(moved ? { from: moved } : {}) };
     }
     case "relay_attach": {
       const draftId = need("draft_id");

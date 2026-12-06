@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CHAT_EMAIL_RULES, pickEdits, pickPortfolio, plainEmail, type EditPair } from "./relay-chat-voice-core";
+import { CHAT_EMAIL_RULES, pickEdits, pickPortfolio, plainEmail, signOffFor, type EditPair } from "./relay-chat-voice-core";
 
 const pair = (over: Partial<EditPair>): EditPair => ({ source: "Relay", to: "x@y.co", contact_type: null, draft: "d", sent: "s", sent_at: "2026-11-01T00:00:00Z", ...over });
 
@@ -17,6 +17,7 @@ describe("portfolio", () => {
   it("gives a first email the cold and intro examples, an ongoing one the follow-ups", () => {
     expect(pickPortfolio(entries, true).map((e) => e.name)).toEqual(["a", "b"]);
     expect(pickPortfolio(entries, false).map((e) => e.name)).toEqual(["b"]);
+    expect(pickPortfolio([{ name: "x", kind: "cold intro / first touch", text: "" }], false)).toEqual([]); // not for Rick
   });
   it("keeps the rules that make it his", () => {
     expect(CHAT_EMAIL_RULES.join(" ")).toMatch(/word for word/);
@@ -38,5 +39,13 @@ describe("plain email", () => {
   it("strips the markdown a chat slips in, and keeps simple bullets", () => {
     const md = "Hi Rick,\n\n- **BMW i4 M50, 13377810:** could you send the test report?\n• **Audi e-tron:** test reports if possible\n\n\n\nThanks,\nAlex";
     expect(plainEmail(md)).toBe("Hi Rick,\n\n- BMW i4 M50, 13377810: could you send the test report?\n- Audi e-tron: test reports if possible\n\nThanks,\nAlex");
+  });
+});
+
+describe("sign-off by sender", () => {
+  it("signs a team inbox as the team and Alex's own address as Alex", () => {
+    expect(signOffFor("Hi Rob,\n\nThanks for this.\n\nThanks,\nAlex", "supply")).toBe("Hi Rob,\n\nThanks for this.\n\nThanks,\nThe ReBattery team");
+    expect(signOffFor("Hi Rob,\n\nThanks.\n\nBest,\nThe ReBattery team", "alex")).toBe("Hi Rob,\n\nThanks.\n\nBest,\nAlex");
+    expect(signOffFor("Hi Rob,\n\nThanks.\n\nBest,\nAlex", "alex")).toBe("Hi Rob,\n\nThanks.\n\nBest,\nAlex");
   });
 });

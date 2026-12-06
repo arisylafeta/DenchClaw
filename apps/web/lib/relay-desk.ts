@@ -30,7 +30,7 @@ import { chatInbox, chatPerson } from "./relay-chat";
 import { chatWant, chatWants } from "./relay-wants";
 import { attachFile, listFiles } from "./relay-files";
 import { chatVoice } from "./relay-chat-voice";
-import { plainEmail } from "./relay-chat-voice-core";
+import { plainEmail, signOffFor } from "./relay-chat-voice-core";
 import { readTokenFor } from "./relay-read";
 import { hasPriceMarker, type ToKind } from "./relay-talk-core";
 import { addTurn, draftRows, guardOf, isSent, type TalkRow } from "./relay-talk";
@@ -382,8 +382,9 @@ async function liveRun(ctx: Ctx): Promise<void> {
  * are his, so the edit counts as his (the fix-up never touches it, and it is a lesson for the voice).
  */
 export async function chatDeskWrite(itemId: string, tool: "relay_write_reply" | "relay_update_draft" | "relay_add_email", raw: Record<string, unknown>,
-  by: "alex" | "relay", dryRun: boolean): Promise<string> {
-  const args = { ...raw, ...(typeof raw.body === "string" ? { body: plainEmail(raw.body) } : {}) };
+  by: "alex" | "relay", dryRun: boolean, identity?: string | null): Promise<string> {
+  // identity: who it will go from (alex, buy, supply, hello), so the sign-off matches ("The ReBattery team" for buy@ and supply@).
+  const args = { ...raw, ...(typeof raw.body === "string" ? { body: signOffFor(plainEmail(raw.body), identity) } : {}) };
   const checked = readDeskArgs(tool, args);
   if (!checked.ok) throw new RelayError(400, checked.why);
   const ownerId = await deskOwner();
