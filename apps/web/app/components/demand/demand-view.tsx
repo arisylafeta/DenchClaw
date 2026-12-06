@@ -166,15 +166,19 @@ export function DemandView() {
         <div className={ov.card}>
           <div className={css.scroll}>
             <table className={css.table}>
+              <colgroup>
+                <col style={{ width: 76 }} /><col style={{ width: "18%" }} /><col /><col style={{ width: 196 }} />
+                <col style={{ width: 76 }} /><col style={{ width: 72 }} /><col style={{ width: 140 }} />
+              </colgroup>
               <thead>
                 <tr>
-                  <th>Ref</th><th>Buyer</th><th>Wants</th><th className={css.num}>Qty</th><th>Budget</th>
+                  <th>Ref</th><th>Buyer</th><th>Wants</th>
                   <th>Matches</th><th>Stage</th><th>Waiting</th><th><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody>
-                {!loaded && <tr><td colSpan={9} className={ov.empty}>Loading demand…</td></tr>}
-                {loaded && shown.length === 0 && <tr><td colSpan={9} className={ov.empty}>No open wants here.</td></tr>}
+                {!loaded && <tr><td colSpan={7} className={ov.empty}>Loading demand…</td></tr>}
+                {loaded && shown.length === 0 && <tr><td colSpan={7} className={ov.empty}>No open wants here.</td></tr>}
                 {shown.map((want) => {
                   const isOpen = open === want.id;
                   const wait = waitingLabel(want);
@@ -186,17 +190,20 @@ export function DemandView() {
                         <td><span className={css.ref}>{want.ref ?? "–"}</span></td>
                         <td>
                           <button type="button" className={css.rowBtn} onClick={() => void openWant(want)} aria-expanded={isOpen}>
-                            <span className={css.buyer}>{want.buyer ?? want.email ?? "Unknown buyer"}</span>
-                            <span className={css.sub}>{[want.location, want.lane === "one_off" ? "one-off" : "bulk", want.source].filter(Boolean).join(" · ")}</span>
+                            <span className={`${css.buyer} ${css.clamp2}`}>{want.buyer ?? want.email ?? "Unknown buyer"}</span>
+                            <span className={`${css.sub} ${css.clamp2}`}>{[want.location, want.lane === "one_off" ? "one-off" : "bulk", want.source].filter(Boolean).join(" · ")}</span>
                           </button>
                         </td>
-                        <td>{want.wants}</td>
-                        <td className={css.num}>{want.quantity ?? <span className={css.calm}>not stated</span>}</td>
-                        <td className={css.nowrap}>{want.budget ?? <span className={css.calm}>–</span>}</td>
+                        <td>
+                          <span className={css.clamp2} title={want.wants}>{want.wants}</span>
+                          <span className={`${css.sub} ${css.clamp2} ${css.num} ${css.qty}`} title={want.quantity ?? undefined}>
+                            {[want.quantity ? `Qty ${want.quantity}` : "Qty not stated", want.budget ? `budget ${want.budget}` : null].filter(Boolean).join(" · ")}
+                          </span>
+                        </td>
                         <td>
                           <button type="button" className={css.matchBtn} onClick={() => void openWant(want)} aria-expanded={isOpen}>
                             <span className={`${css.dot} ${summary.dot}`} aria-hidden />
-                            <span>{summary.text}</span>
+                            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{summary.text}</span>
                             <span aria-hidden className={css.calm}>{isOpen ? "▾" : "▸"}</span>
                           </button>
                         </td>
@@ -211,7 +218,7 @@ export function DemandView() {
                       </tr>
                       {isOpen && (
                         <tr className={css.open}>
-                          <td colSpan={9}>
+                          <td colSpan={7}>
                             <div className={css.panel}>
                               <div className={css.panelHead}>
                                 <span className={css.sub}>Matches for {want.ref ?? want.id}</span>
