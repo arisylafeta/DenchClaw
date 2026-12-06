@@ -72,6 +72,7 @@ export type ContentTabKind =
   | "crm-leaderboard"
   | "crm-relay"
   | "crm-calendar"
+  | "crm-demand"
   | "trades-preview"
   | "trade-listing"
   | "mail-draft"
@@ -360,6 +361,7 @@ export function inferContentTabKindFromPath(path: string): ContentTabKind {
   if (path === "~crm/leaderboard") return "crm-leaderboard";
   if (path === "~crm/relay") return "crm-relay";
   if (path === "~crm/calendar") return "crm-calendar";
+  if (path === "~crm/demand") return "crm-demand";
   if (path === "~trades-preview") return "trades-preview";
   if (path.startsWith("~trades-preview/listing/")) return "trade-listing";
   if (path.startsWith("~mail/draft/")) return "mail-draft";
@@ -390,6 +392,7 @@ export function inferContentTabTitle(path: string, fallback?: string): string {
   if (path === "~crm/leaderboard") return "Leaderboard";
   if (path === "~crm/relay") return "Relay";
   if (path === "~crm/calendar") return "Calendar";
+  if (path === "~crm/demand") return "Demand";
   if (path === "~trades-preview") return "Bulk Trades";
   if (path.startsWith("~trades-preview/listing/")) return "Listing";
   if (path.startsWith("~mail/draft/")) return "Email draft";

@@ -129,6 +129,7 @@ type WorkspaceSidebarProps = {
       | "crm-relay"
       | "crm-inbox"
       | "crm-calendar"
+      | "crm-demand"
       | "trades-preview"
       | "platform-jules-stats"
       | "platform-proposals"
@@ -140,7 +141,7 @@ type WorkspaceSidebarProps = {
       | "platform-transactions",
   ) => void;
   /** Currently-active CRM nav item, used to highlight the row. */
-  activeCrmTarget?: "home" | "people" | "companies" | "campaigns" | "leaderboard" | "relay" | "inbox" | "calendar" | "trades-preview" | null;
+  activeCrmTarget?: "home" | "people" | "companies" | "campaigns" | "leaderboard" | "relay" | "inbox" | "calendar" | "demand" | "trades-preview" | null;
   /** Currently-active marketplace operations page. */
   activePlatformTarget?: "jules-stats" | "proposals" | "listings" | "accounts" | "buyer-reviews" | "messages" | "payout-reviews" | "transactions" | null;
   /** Custom CRM tables (workspace.duckdb objects) to list under the default CRM nav. */
@@ -439,6 +440,12 @@ export function WorkspaceSidebar({
 			label: "Relay",
 			target: "relay" as const,
 			icon: <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M22 2 11 13" /><path d="M22 2 15 22l-4-9-9-4Z" /></svg>,
+		},
+		{
+			id: "crm-demand" as const,
+			label: "Demand",
+			target: "demand" as const,
+			icon: <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5M8 11h6M11 8v6" /></svg>,
 		},
 		{
 			id: "trades-preview" as const,

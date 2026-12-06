@@ -349,6 +349,7 @@ function kindIsDerived(kind: ContentTab["kind"]): boolean {
     case "crm-leaderboard":
     case "crm-relay":
     case "crm-calendar":
+    case "crm-demand":
     case "trades-preview":
     case "trade-listing":
     case "mail-draft":
@@ -423,6 +424,8 @@ function resolveDerivedContent(
       return { kind: "crm-relay" };
     case "crm-calendar":
       return { kind: "crm-calendar" };
+    case "crm-demand":
+      return { kind: "crm-demand" };
     case "trades-preview":
       return { kind: "trades-preview" };
     case "trade-listing":

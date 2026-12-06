@@ -166,6 +166,20 @@ def check(request, has_mx=domain_has_mx):
     return (not fails), (passes if not fails else fails), measured
 
 
+SIZE_ONLY = ("size unknown", "too small")
+
+
+def lane_for(passes, reasons):
+    """Which demand lane a checked request belongs to: 'bulk' when the gate passed it, 'one_off' when its only
+    failings are size (a real buyer asking to buy one pack or a few), and None when it is not a real purchase or not
+    a real buyer, which keeps it off the demand list as before."""
+    if passes:
+        return "bulk"
+    if reasons and all(reason.startswith(SIZE_ONLY) for reason in reasons):
+        return "one_off"
+    return None
+
+
 def owner_for(measured):
     """Sean drives lots worth EUR 20k or more, Alex the rest."""
     value = measured.get("value_eur") or measured.get("est_value_eur") or 0

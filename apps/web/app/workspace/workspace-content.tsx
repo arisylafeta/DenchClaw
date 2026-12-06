@@ -44,6 +44,7 @@ import { CompanyProfile } from "../components/crm/company-profile";
 import { ChatPanel, type ChatPanelHandle, type SubagentSpawnInfo } from "../components/chat-panel";
 import { EntryDetailPanel } from "../components/workspace/entry-detail-panel";
 import { TradesPreviewView } from "../components/bulk-trades/trades-preview-view";
+import { DemandView } from "../components/demand/demand-view";
 import { TradeListingTab } from "../components/bulk-trades/trade-listing-tab";
 import { MailDraftView } from "../components/crm/inbox/mail-draft-view";
 import { MailMessageView } from "../components/crm/inbox/mail-message-view";
@@ -440,6 +441,7 @@ export function nodeToContentTabKind(nodeType: string, path: string): ContentTab
   if (path === "~crm/leaderboard") return "crm-leaderboard";
   if (path === "~crm/relay") return "crm-relay";
   if (path === "~crm/calendar") return "crm-calendar";
+  if (path === "~crm/demand") return "crm-demand";
   if (path === TRADES_PREVIEW_PATH) return "trades-preview";
   if (parseTradeListingPath(path)) return "trade-listing";
   if (parseMailDraftPath(path)) return "mail-draft";
@@ -1512,6 +1514,7 @@ function WorkspacePageInner({ hermesChats }: { hermesChats: HermesChatsControlle
         | "crm-relay"
         | "crm-inbox"
         | "crm-calendar"
+        | "crm-demand"
         | "trades-preview"
         | "platform-jules-stats"
         | "platform-proposals"
@@ -1551,6 +1554,7 @@ function WorkspacePageInner({ hermesChats }: { hermesChats: HermesChatsControlle
         "crm-leaderboard": { path: "~crm/leaderboard", name: "Leaderboard" },
         "crm-relay": { path: "~crm/relay", name: "Relay" },
         "crm-calendar": { path: "~crm/calendar", name: "Calendar" },
+        "crm-demand": { path: "~crm/demand", name: "Demand" },
         "trades-preview": { path: TRADES_PREVIEW_PATH, name: "Bulk Trades" },
         "platform-jules-stats": { path: "~platform-admin/jules-stats", name: "Jules" },
         "platform-proposals": { path: "~platform-admin/proposals", name: "Recycler selection" },
@@ -2585,6 +2589,8 @@ function WorkspacePageInner({ hermesChats }: { hermesChats: HermesChatsControlle
             ? "inbox" as const
             : activeContentTab?.kind === "crm-calendar"
               ? "calendar" as const
+              : activeContentTab?.kind === "crm-demand"
+                ? "demand" as const
               : (activeContentTab?.kind === "trades-preview" || activeContentTab?.kind === "trade-listing")
                 ? "trades-preview" as const
                 : null
@@ -3397,6 +3403,9 @@ function ContentRenderer({
 
     case "crm-inbox":
       return <InboxView key="mail-conversations" onOpenPerson={(id) => onOpenEntry("people", id)} onOpenDraft={onOpenMailDraft} />;
+
+    case "crm-demand":
+      return <DemandView />;
 
     case "trades-preview":
       return <TradesPreviewView onOpenEntry={onOpenEntry} onOpenListing={onOpenListing} />;

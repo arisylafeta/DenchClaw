@@ -35,9 +35,12 @@ const sheetSelect = (extra = "") => `
       o.updated_at desc, o.id desc limit 1
   ) offer on true`;
 
+/** Bulk Trades is the trade desk: one-off wants (a single pack or a few, migration 142) live on the Demand page only. */
+const BULK_LANE = `coalesce(listing.lane, 'bulk') = 'bulk'`;
+
 /** One row per live listing (open or qualifying; a qualifying demand shows as stage New), including lots already mirrored as supply listings. */
 export const SHEET_QUERY = `${sheetSelect()}
-  where listing.status in ('open', 'qualifying') and listing.kind in ('demand', 'supply')`;
+  where listing.status in ('open', 'qualifying') and listing.kind in ('demand', 'supply') and ${BULK_LANE}`;
 
 /** When a closed listing was closed: the board's abandon time, else its latest status change, else its last update. */
 const CLOSED_AT = `coalesce(case when listing.context->'abandoned'->>'at' ~ '^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}'
@@ -49,7 +52,7 @@ const CLOSED_AT = `coalesce(case when listing.context->'abandoned'->>'at' ~ '^\\
  * after an offer went out. Requests that closed without ever being offered, and housekeeping closes (duplicate, moved),
  * stay out. Newest first. */
 export const ABANDONED_QUERY = `${sheetSelect(`, listing.closed_reason, ${CLOSED_AT}::text as closed_at`)}
-  where listing.status = 'closed' and listing.kind in ('demand', 'supply')
+  where listing.status = 'closed' and listing.kind in ('demand', 'supply') and ${BULK_LANE}
     and (listing.context ? 'abandoned'
       or (listing.closed_reason = any($1::text[]) and exists (
         select 1 from crm_bulk_offers o where (o.bulk_listing_id = listing.id or o.counterpart_id = listing.id)

@@ -447,7 +447,7 @@ def insert(cur, row):
     sourcing_request = str(row.get("source_id", "")).startswith("sourcing_request:")
     profile_only = (row.get("source_id", "").startswith("saved_search:") or row.get("source_kind") == "research"
                     or (row.get("source_kind") == "survey" and not qualifies)
-                    or (sourcing_request and not qualifies))
+                    or (sourcing_request and not qualifies and not row.get("one_off")))
     if profile_only:
         return merge_profile(cur, row, "researched" if row.get("source_kind") == "research" else "stated")
     row = {**row, "status": "qualifying", "product_family": family_key(row.get("product_family") or row["wants"]),

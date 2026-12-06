@@ -64,6 +64,15 @@ TOOLS: list[dict[str, Any]] = [
     {"name": "relay_person", "description": "Everything on one person or company (email address, name or company): their addresses Relay counts as one person, "
      "their emails in Relay (open first) and Alex's threads with them. Read only.",
      "inputSchema": _schema({"who": _S, "about": {**_S, "description": "Words it is about: a pack, a tag, a deal."}}, ["who"]), "annotations": READ},
+    {"name": "relay_wants", "description": "Open buyer wants from the CRM's Demand page, longest waiting on us first: each with its code (W-7f3a), "
+     "one-off or bulk, buyer, what they want, quantity, budget, stage, how long it has waited and the matches saved for it. Use it for "
+     "'new buyer requests' in the morning list. Read only.",
+     "inputSchema": _schema({"lane": {**_S, "description": "one_off, bulk or all (default all)."},
+                             "limit": {"type": "integer", "description": "Wants to list, default 25, at most 60."}}), "annotations": READ},
+    {"name": "relay_want", "description": "One buyer want by its code (W-7f3a): what they want, quantity, budget, stage, owner, next action and "
+     "every saved match (item, where, why it fits, how much it covers, price, status). Use it when Alex names a code. Read only: the "
+     "fresh check runs when the want is opened on the Demand page.",
+     "inputSchema": _schema({"ref": {**_S, "description": "The want's code, like W-7f3a."}}, ["ref"]), "annotations": READ},
     *[t for t in DESK_TOOLS if t["name"] in SHARED],
     *ACT_TOOLS,
 ]

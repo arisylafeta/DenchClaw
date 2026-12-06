@@ -85,3 +85,24 @@ def test_the_threshold_uses_the_unrounded_size():
 def test_bad_domains_and_disposable_subdomains():
     assert "email is not a valid address" in gate.check(req(email="a@-fexample.com", wants="2 MWh"), MX)[1]
     assert "disposable email address" in gate.check(req(email="a@x.mailinator.com", wants="2 MWh"), MX)[1]
+
+
+def test_a_single_pack_from_a_real_buyer_is_a_one_off_want():
+    ok, reasons, _ = gate.check(req(quantity="one", filters={"kwh_min": 38.5, "kwh_max": 40.49}), MX)
+    assert gate.lane_for(ok, reasons) == "one_off"
+    ok, reasons, _ = gate.check(req(wants="TOYOTA COROLLA CROSS", quantity="few"), MX)
+    assert gate.lane_for(ok, reasons) == "one_off"
+
+
+def test_a_bulk_request_stays_bulk():
+    ok, reasons, _ = gate.check(req(filters={"kwh_min": 38.5, "kwh_max": 40.49}), MX)
+    assert gate.lane_for(ok, reasons) == "bulk"
+
+
+def test_documents_or_a_bad_address_never_become_a_want():
+    ok, reasons, _ = gate.check(req(quantity="one", wants="Safety data sheet and UN38.3 test summary for a Leaf"), MX)
+    assert gate.lane_for(ok, reasons) is None
+    ok, reasons, _ = gate.check(req(quantity="one", email="someone@mailinator.com"), MX)
+    assert gate.lane_for(ok, reasons) is None
+    ok, reasons, _ = gate.check(req(quantity="one"), lambda domain: False)
+    assert gate.lane_for(ok, reasons) is None

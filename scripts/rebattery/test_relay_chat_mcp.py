@@ -15,8 +15,8 @@ def server(answer=(200, {"text": "ok"})):
 def test_lists_the_chat_tools_the_shared_look_ups_and_the_actions():
     s, _ = server()
     names = [t["name"] for t in s.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]]
-    assert names[:3] == ["relay_inbox", "relay_email", "relay_person"]
-    assert set(names[3:]) == set(rc.SHARED) | rc.ACT_NAMES
+    assert names[:5] == ["relay_inbox", "relay_email", "relay_person", "relay_wants", "relay_want"]
+    assert set(names[5:]) == set(rc.SHARED) | rc.ACT_NAMES
     assert not {"relay_write_reply", "relay_update_draft", "relay_add_email"} & set(names)  # the desk's writing tools stay the desk's
 
 

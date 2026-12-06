@@ -121,6 +121,7 @@ export type ContentState =
   | { kind: "crm-leaderboard" }
   | { kind: "crm-relay" }
   | { kind: "crm-calendar" }
+  | { kind: "crm-demand" }
   | { kind: "trades-preview" }
   | { kind: "trade-listing"; listingId: string }
   | { kind: "mail-draft"; draftId: string }

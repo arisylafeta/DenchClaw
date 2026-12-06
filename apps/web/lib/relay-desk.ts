@@ -27,6 +27,7 @@ import { addressesOf } from "./relay-people";
 import { sendAtProblem } from "./relay-send-time";
 import { callSlots } from "./relay-slots-core";
 import { chatInbox, chatPerson } from "./relay-chat";
+import { chatWant, chatWants } from "./relay-wants";
 import { hasPriceMarker, type ToKind } from "./relay-talk-core";
 import { addTurn, draftRows, guardOf, isSent, type TalkRow } from "./relay-talk";
 import {
@@ -255,7 +256,7 @@ async function otherEmails(item: RelayItem, ownerId: string, asOf?: string): Pro
 
 /** The tools Alex's own Claude chats get (relay_chat_mcp.py): read only, across all his emails, no desk run or open email. */
 export const CHAT_TOOLS = ["relay_inbox", "relay_email", "relay_person", "relay_threads", "relay_call_slots", "crm_query", "marketplace_account",
-  "marketplace_listings", "marketplace_deal", "penny_price"] as const;
+  "marketplace_listings", "marketplace_deal", "penny_price", "relay_wants", "relay_want"] as const;
 export type ChatTool = (typeof CHAT_TOOLS)[number];
 export const isChatTool = (v: unknown): v is ChatTool => typeof v === "string" && (CHAT_TOOLS as readonly string[]).includes(v);
 
@@ -266,6 +267,16 @@ export async function chatTool(tool: ChatTool, raw: unknown): Promise<string> {
   const ownerId = await deskOwner();
   const a = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   switch (tool) {
+    case "relay_wants": {
+      const lane = a.lane === "one_off" || a.lane === "bulk" ? a.lane : "all";
+      const limit = typeof a.limit === "number" && a.limit >= 1 ? Math.min(Math.round(a.limit), 60) : 25;
+      return JSON.stringify(await chatWants(lane, limit));
+    }
+    case "relay_want": {
+      const ref = str(a, "ref");
+      if (!ref) throw new RelayError(400, "ref is required: the want's code, like W-7f3a (from relay_wants).");
+      return JSON.stringify(await chatWant(ref.slice(0, 80)));
+    }
     case "relay_inbox": {
       const limit = typeof a.limit === "number" && a.limit >= 1 ? Math.min(Math.round(a.limit), 40) : 15;
       return JSON.stringify(await chatInbox(ownerId, limit));

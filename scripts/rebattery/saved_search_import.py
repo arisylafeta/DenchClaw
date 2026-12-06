@@ -3,10 +3,12 @@
 
 --resync re-derives every current search's Wants and merges duplicate lines (once-off, archives first).
 Run without --apply to preview in a rolled-back transaction. --announce reports new requests only.
-A sourcing request becomes a Bulk Trades request only when bulk_request_gate passes it (at least 300 kWh or a EUR 20k
-budget, a purchase, a real buyer); every other request stays on the buyer's profile as interest. A request that gets
-in is flagged for review (context.review), with its size, the reasons and the buyer's mail history in a Story row,
-a driver and a first next action.
+A sourcing request becomes a Bulk Trades request when bulk_request_gate passes it (at least 300 kWh or a EUR 20k
+budget, a purchase, a real buyer); it is flagged for review (context.review), with its size, the reasons and the buyer's
+mail history in a Story row, a driver and a first next action. A real buyer's request that is only too small becomes a
+one-off want (lane one_off, migration 142): open, Alex's, next action "Reply with matches", shown on the Demand page and
+not on Bulk Trades, even without a quantity and timing. A request that is not a purchase or not from a real buyer stays
+on the buyer's profile as interest.
 Unsubscribing from alerts is not evidence that a buyer stopped buying; unsubscribed searches are skipped.
 For a company that has a buyer dossier the saved search is also recorded as a dated saved_search context note
 (the Buyer tab lists it as an alert) and the dossier is flagged stale, never rewritten. A sourcing request
@@ -491,6 +493,18 @@ def fetch_sourcing_requests(env_path=PLATFORM_ENV):
 
 
 
+def mark_one_off(cur, source_id):
+    """A one-off want: a real buyer asking for one pack or a few. It shows on the Demand page, not on Bulk Trades,
+    open (stage New) rather than waiting for the bulk review, with Alex as its driver and a first next action."""
+    cur.execute(
+        """update crm_bulk_listings set lane = 'one_off', status = 'open',
+             next_action = coalesce(next_action, 'Reply with matches'), next_due = coalesce(next_due, current_date),
+             context = coalesce(context, '{}'::jsonb) || jsonb_build_object('owner', coalesce(context->>'owner', 'Alex')),
+             updated_at = now()
+           where kind = 'demand' and source_id = %s and lane is distinct from 'one_off'""",
+        (source_id,))
+
+
 def next_working_day(today):
     day = today + dt.timedelta(days=1)
     while day.weekday() >= 5:
@@ -697,7 +711,7 @@ def main():
     checks = {source: gate.check(request, has_mx) for source, request in requests_by_source.items()}
 
     conn = psycopg2.connect(args.dsn)
-    added = closed = 0
+    added = closed = one_off = 0
     gated_out = []
     today = dt.date.today()
     with conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
@@ -713,19 +727,26 @@ def main():
             survey.link(cur, row)
             survey.upsert_saved_search_interest(cur, row, today=today)
             request = requests_by_source.get(row["source_id"])
-            reasons = measured = None
+            reasons = measured = lane = None
             if request is not None:
-                # Only a genuine bulk purchase becomes a Bulk Trades request; the rest stay as interest on the profile.
+                # A genuine bulk purchase becomes a Bulk Trades request. A real buyer's request that is only too small
+                # becomes a one-off want on the Demand page. Anything else stays as interest on the profile.
                 passes, reasons, measured = checks[row["source_id"]]
+                lane = gate.lane_for(passes, reasons)
                 cur.execute("select 1 from crm_bulk_listings where source_id = %s", (row["source_id"],))
-                if not passes and not cur.fetchone():
+                if lane is None and not cur.fetchone():
                     gated_out.append(f"{row['email']} | {row['wants'][:50]} | {'; '.join(reasons)}")
                     continue
+                if lane == "one_off":
+                    row["one_off"] = True
             new = survey.insert(cur, row)
             added += new
-            if new and request is not None:
+            if new and lane == "one_off":
+                mark_one_off(cur, row["source_id"])
+                one_off += 1
+            elif new and request is not None:
                 flag_for_review(cur, row, request, reasons, measured, today)
-            if new and request and is_recent(request):
+            if new and request and lane != "one_off" and is_recent(request):
                 notes.append(announcement(request, row))
             gone = False
             if not args.quiet and not args.announce:
@@ -737,14 +758,15 @@ def main():
         if not args.apply:
             conn.rollback()
     if gated_out and not args.quiet and not args.announce:
-        print(f"kept off Bulk Trades (profile interest only): {len(gated_out)}")
+        print(f"kept off the demand list (profile interest only): {len(gated_out)}")
         for line in gated_out:
             print(f"    {line}")
     conn.close()
     verb = "added" if args.apply else "would add"
     summary = (f"{verb} {added} and {'closed' if args.apply else 'would close'} {closed} of {len(search_rows)} saved"
                f" searches and {len(request_rows)} sourcing requests ({skipped} searches and {skipped_requests}"
-               f" requests skipped: unconfirmed, internal or test; {len(gated_out)} requests kept off Bulk Trades by the bulk gate)")
+               f" requests skipped: unconfirmed, internal or test; {one_off} added as one-off wants;"
+               f" {len(gated_out)} requests kept off the demand list: not a purchase or not a real buyer)")
     if args.announce:
         # stdout is the Discord message: only new requests, and nothing at all on a quiet run.
         print(summary, file=sys.stderr)
