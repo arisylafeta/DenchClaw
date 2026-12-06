@@ -18,7 +18,7 @@ export type PrepareResult = { drafted: { itemId: string; name: string }[]; faile
 type Row = { openId: string; name: string; redraft?: boolean };
 
 /**
- * Writes Relay's reply, ahead of time, for the people at the top of "Waiting on you" (Now and Today) who have none, or
+ * Writes Relay's reply, ahead of time, for the people waiting on Alex (best first, every band) who have none, or
  * whose draft is stale (they or we wrote since it was made), so the morning list opens with current drafts and Relay's
  * prices in. A stale draft is rewritten in place. Never sends. Each reply is a desk turn in mode "ahead" (the
  * email's own Claude Code session, which looks up what a good reply needs), best first, at most AT_ONCE at a time. When the
@@ -28,7 +28,10 @@ type Row = { openId: string; name: string; redraft?: boolean };
 export async function prepareDrafts(ownerId: string, perRun = PER_RUN): Promise<PrepareResult> {
   const started = Date.now();
   const view = await listWaiting(ownerId);
-  const top = [...view.bands.now, ...view.bands.today];
+  // Everyone waiting, best first: a draft is written once and redone only when the conversation moves on, so after the
+  // first night this is just the new emails. Lime's NDA chase sat 60th, in "later", with no draft (6 Dec 2026). Noise
+  // (automated, admin, the other tab: a score below zero) is left out.
+  const top = [...view.bands.now, ...view.bands.today, ...view.bands.week, ...view.bands.later].filter((r) => r.score >= 0);
   const rows: Row[] = [];
   for (const r of top) {
     if (!r.hasDraft) { rows.push({ openId: r.openId, name: r.name }); continue; }

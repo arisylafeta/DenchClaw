@@ -108,6 +108,9 @@ const LEAD_TYPES = new Set(["buyer", "supplier"]);
 const BUYER_ASK = new Set(["buyer_price", "buyer_needs"]);
 const SELLER_OFFER = new Set(["supplier_offer", "supplier_price"]);
 const LOW_STAKE = new Set(["ack", "decline"]);
+/** Their email is itself a chase, whatever else it is about: "did you receive the NDA yet?" (Sedgwick, Lime, 30 Nov 2026,
+ * ranked 60th of 67 while he waited), "any update on…", "just following up". Read from the top of their latest email. */
+export const CHASE_TEXT = /\b(did you (get|receive|see|manage|have a chance)|have you (had a chance|received|seen|managed)|any (updates?|news|word|progress)\b|just (checking|following up|chasing|wanted to follow up)|following up on|(gentle|friendly|quick) reminder|circling back|bumping this)/i;
 const NOISE_TYPES = new Set(["admin"]);
 /** Long-standing: this many emails from them, the first at least this many days ago. */
 const LONG_EMAILS = 5;
@@ -305,7 +308,7 @@ export function signalsOf(group: RankItem[], now = new Date()): RankSignals {
   const waitingSince = earliest(group.map((i) => i.waitingSince));
   // They chased: they wrote again on a later day than their first unanswered email, or the email itself is a chase.
   const days = new Set(group.flatMap((i) => i.waitingInbound).filter((s) => at(s)).map(londonDay));
-  const chases = Math.max(days.size - 1, group.some((i) => i.situation === "chase") ? 1 : 0);
+  const chases = Math.max(days.size - 1, group.some((i) => i.situation === "chase" || CHASE_TEXT.test(i.text.slice(0, 600))) ? 1 : 0);
   const automated = group.every((i) => isAutomated(i.email));
   return {
     promiseOverdue: group.some((i) => i.priority === "overdue"),

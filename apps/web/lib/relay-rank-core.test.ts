@@ -238,3 +238,17 @@ describe("urgent emails", () => {
   });
 });
 
+
+describe("a chase in their own words", () => {
+  it("counts 'did you receive the NDA yet?' as a chase (Sedgwick, Lime, 30 Nov)", () => {
+    const base = { email: "sedgwick.schieszler@li.me", contactType: "supplier", situation: "documents" };
+    const plain = score([item({ ...base, text: "Please find the NDA questions below." })]);
+    const chased = score([item({ ...base, text: "Hey Alex, did you receive the NDA by mail yet ?" })]);
+    expect(chased.score - plain.score).toBe(12);
+    expect(chased.why.join(" ")).toMatch(/chased/);
+    for (const t of ["Any update on the packs?", "Just following up on my last email.", "Gentle reminder about the quote."]) {
+      expect(score([item({ text: t })]).why.join(" ")).toMatch(/chased/);
+    }
+    expect(score([item({ text: "Do you have any spare packs?" })]).why.join(" ")).not.toMatch(/chased/);
+  });
+});
