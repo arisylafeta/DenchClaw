@@ -7,7 +7,7 @@ import { addressesOf } from "./relay-people";
 import { listWaiting } from "./relay-rank";
 import type { RankBand } from "./relay-rank-core";
 import { draftRows } from "./relay-talk";
-import { clip, draftFlags, draftStatus } from "./relay-chat-core";
+import { cardSummary, clip, draftFlags, draftGaps, draftStatus } from "./relay-chat-core";
 
 /**
  * Relay for Alex's own Claude chats, the reading part: his morning list (who is waiting, best first, with every draft
@@ -62,11 +62,14 @@ async function newestBetween(addresses: string[]): Promise<{ at: string | null; 
 
 /** The checker's reading of each draft (relay_check_drafts.py), only where it read the version Relay has now. */
 async function checksFor(draftIds: string[]): Promise<Map<string, { must_fix: string[]; to_verify: string[] }>> {
+  // The checker's call-time note duplicates the card's own flag (draftFlags); the card keeps one.
   if (!draftIds.length) return new Map();
   const rows = await queryPg<{ id: string; checks: { must_fix?: string[]; to_verify?: string[] } | null }>(
     `select d.id, d.checks from relay_draft d join mail_message m on m.id = d.mail_message_id
       where d.id = any($1) and d.checks is not null and d.checked_version = m.updated_at::text`, [draftIds]).catch(() => []);
-  return new Map(rows.map((r) => [r.id, { must_fix: r.checks?.must_fix ?? [], to_verify: r.checks?.to_verify ?? [] }]));
+  return new Map(rows.map((r) => [r.id, {
+    must_fix: (r.checks?.must_fix ?? []).filter((m) => !m.startsWith("A call time is left as a gap")), to_verify: r.checks?.to_verify ?? [],
+  }]));
 }
 
 async function todosFor(itemIds: string[]) {
@@ -86,7 +89,8 @@ export async function staleReply(ownerId: string, itemIds: string[]): Promise<st
 
 /**
  * The morning list as cards: everyone waiting on Alex, best first. The top `limit` come as cards (their ask, their newest
- * email, Relay's drafts in full with a status: ready, stale or no draft, and flags such as gaps or dates gone by); the rest
+ * email, Relay's drafts in full with a status: ready, stale or no draft, and per draft what is wrong, what needs Alex and
+ * what to check, summed up in one line); the rest
  * one line each, so nobody waiting drops out of view. Then the dropped emails and the people Alex is waiting on. Sized to
  * be read in one go.
  */
@@ -103,20 +107,28 @@ export async function chatInbox(ownerId: string, limit = 15) {
     const replies = drafts.filter((d) => d.kind === "reply");
     const statuses = replies.map((d) => draftStatus(d.version, newest));
     const status = !replies.length ? "no draft" : statuses.includes("stale") ? "stale" : "ready";
-    const flags = [...new Set(drafts.flatMap((d) => draftFlags(d.body, d.version, now)))];
     const checks = await checksFor(drafts.map((d) => d.draft_id));
+    const cards = drafts.map((d) => {
+      const c = checks.get(d.draft_id);
+      return {
+        draft_id: d.draft_id, version: d.version, kind: d.kind, from: d.from, to: d.to, cc: d.cc, subject: d.subject, body: clip(d.body, 2500),
+        // Three kinds of note on this exact version: wrong (the checker's, shown by the context, plus what code finds) blocks
+        // an "ok"; needs_you are the gaps only Alex can fill; check are figures it couldn't trace and its doubts.
+        checked: checks.has(d.draft_id),
+        wrong: [...draftFlags(d.body, d.version, now), ...(c?.must_fix ?? [])],
+        needs_you: draftGaps(d.body).needsYou,
+        check: c?.to_verify ?? [],
+      };
+    });
+    const wrong = cards.reduce((n, c) => n + c.wrong.length, 0), needsYou = cards.reduce((n, c) => n + c.needs_you.length, 0);
     const newestTheirs = items.map((it) => it.last_message).filter((m) => m?.direction === "inbound")
       .sort((a, b) => (b?.at ?? "").localeCompare(a?.at ?? ""))[0];
     return {
       rank: i + 1, band, name: row.name, company: row.company, contact_type: row.contactType, tag: row.tag,
       ask: clip(row.ask, 160), waited: row.waited, item_ids: ids,
       their_newest: newestTheirs ? { at: newestTheirs.at, text: clip(stripQuoted(newestTheirs.text ?? ""), 700) } : null,
-      status, flags,
-      drafts: drafts.map((d) => ({
-        draft_id: d.draft_id, version: d.version, kind: d.kind, from: d.from, to: d.to, cc: d.cc, subject: d.subject, body: clip(d.body, 2500),
-        // The second reader's notes on this exact version: must_fix blocks an "ok", to_verify are figures it couldn't trace.
-        checked: checks.has(d.draft_id), must_fix: checks.get(d.draft_id)?.must_fix ?? [], to_verify: checks.get(d.draft_id)?.to_verify ?? [],
-      })),
+      status, summary: cardSummary(status, wrong, needsYou),
+      drafts: cards,
       todos: todos.map((t) => t.title),
     };
   }));
@@ -133,7 +145,11 @@ export async function chatInbox(ownerId: string, limit = 15) {
     item_id: it.id, name: it.counterpart_name ?? it.counterpart_email, subject: clip(it.headline, 120), waiting_since: it.waiting_since,
   }));
   return {
-    counts: { ...view.counts, stale: waiting.filter((w) => w.status === "stale").length, no_draft: waiting.filter((w) => w.status === "no draft").length },
+    counts: {
+      ...view.counts, stale: waiting.filter((w) => w.status === "stale").length, no_draft: waiting.filter((w) => w.status === "no draft").length,
+      wrong: waiting.filter((w) => w.status === "ready" && w.summary.includes("wrong")).length,
+      ready: waiting.filter((w) => w.status === "ready" && !w.summary.includes("wrong")).length,
+    },
     waiting,
     also_waiting: all.slice(limit).map(({ band, row }, i) => ({
       rank: limit + i + 1, band, name: row.name, ask: clip(row.ask, 120), waited: row.waited, has_draft: row.hasDraft,

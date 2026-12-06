@@ -44,16 +44,38 @@ export function relativeDay(body: string, draftAt: string | null | undefined, no
   return !sameDay && /\b(tomorrow|today|this (morning|afternoon|evening)|tonight)\b/i.test(body);
 }
 
-/** What a card warns about before Alex approves: gaps to fill, dates gone by, a file it claims to attach. */
+const PRICE_GAP = /^\s*price for .*\(ref [^)]*\)\s*$/i; // Relay fills these from the stock price itself
+const CALL_GAP = /\b(calls?|meeting|slots?|zoom|teams|catch[- ]?up)\b|\b(alternative|another|meeting|call) time\b|\b\d{1,2}[:.]\d{2}\b/i;
+export const CALL_GAP_FLAG = "a call time is left as a gap: it should come from Alex's calendar";
+
+/**
+ * The draft's gaps: what only Alex can fill (his WhatsApp number, an offer figure), and the call times, which the writer
+ * should have taken from his calendar. Price gaps aren't listed: Relay fills them. relay_check_drafts.py reads gaps the same way.
+ */
+export function draftGaps(body: string): { needsYou: string[]; callTimes: string[] } {
+  const texts = [...body.matchAll(/\[BLANK:([^\]]*)\]/g)].map((m) => m[1].trim()).filter((t) => !PRICE_GAP.test(t));
+  return { needsYou: texts.filter((t) => !CALL_GAP.test(t)), callTimes: texts.filter((t) => CALL_GAP.test(t)) };
+}
+
+/** What a card says is wrong before Alex approves, found in code: a call time left as a gap, dates gone by, a file it claims to attach. */
 export function draftFlags(body: string, draftAt: string | null | undefined, now: Date): string[] {
   const flags: string[] = [];
-  const gaps = (body.match(/\[BLANK:[^\]]*\]/g) ?? []).length;
-  if (gaps) flags.push(`${gaps} ${gaps === 1 ? "gap" : "gaps"} to fill`);
+  if (draftGaps(body).callTimes.length) flags.push(CALL_GAP_FLAG);
   const past = pastDates(body, now);
   if (past.length) flags.push(`mentions past ${past.length === 1 ? "date" : "dates"}: ${past.join(", ")}`);
   if (relativeDay(body, draftAt, now)) flags.push("says today or tomorrow, but was written on an earlier day");
   if (/\b(attached|attaching|enclosed|see attachment)\b/i.test(body)) flags.push("mentions an attachment: Relay can't attach files yet");
   return flags;
+}
+
+/**
+ * One line for a card: whether its drafts can go as they are. "stale" and "no draft" first; otherwise ready, with what is
+ * wrong (the checker's notes and the flags in code) and what needs Alex (gaps), e.g. "ready · 1 needs you" or "2 wrong · 1 needs you".
+ */
+export function cardSummary(status: DraftStatus, wrong: number, needsYou: number): string {
+  if (status !== "ready") return status;
+  const parts = [wrong ? `${wrong} wrong` : "ready", ...(needsYou ? [`${needsYou} needs you`] : [])];
+  return parts.join(" · ");
 }
 
 export function clip(text: string | null | undefined, max: number): string {

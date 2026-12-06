@@ -80,15 +80,16 @@ export async function prepareDrafts(ownerId: string, perRun = PER_RUN): Promise<
   return result;
 }
 
-export type FixResult = { outcome: "fixed" | "unchanged" | "skipped" | "failed"; why?: string; version?: string };
+export type FixResult = { outcome: "fixed" | "unchanged" | "skipped" | "failed"; why?: string; version?: string; said?: string };
 
 /**
  * The fix-up pass: one desk turn that corrects what the checker (relay_check_drafts.py) found in a reply Relay wrote, in
  * place. Only for the version the checker read, and never for a draft Alex has edited himself (his edit stands). The
- * checker calls this once per draft per run, then reads the new version again. Never sends.
+ * checker calls this once per email per run (the reply's problems and those of the emails that go with it, labelled), then
+ * reads the changed versions again. Never sends.
  */
 export async function fixDraft(ownerId: string, draftId: string, version: string, mustFix: string[]): Promise<FixResult> {
-  const problems = mustFix.map((m) => m.trim()).filter(Boolean).slice(0, 4);
+  const problems = mustFix.map((m) => m.trim()).filter(Boolean).slice(0, 8); // the reply's and the emails' that go with it
   if (!problems.length) return { outcome: "skipped", why: "Nothing to fix." };
   const [row] = await queryPg<{ item_id: string; version: string; alex_edited: boolean }>(
     `select d.item_id, m.updated_at::text as version,
@@ -99,14 +100,20 @@ export async function fixDraft(ownerId: string, draftId: string, version: string
   if (!row) return { outcome: "skipped", why: "The draft isn't open any more." };
   if (row.version !== version) return { outcome: "skipped", why: "The draft changed since it was checked." };
   if (row.alex_edited) return { outcome: "skipped", why: "Alex edited this draft himself." };
+  let startedAt: string;
   try {
     const run = await startDesk(row.item_id, ownerId, "ahead", fixNote(problems));
+    startedAt = run.created_at;
     const status = await waitForDesk(run.id, "ahead");
     if (status !== "done") return { outcome: "failed", why: `The desk turn ${status}.` };
   } catch (error) {
     return { outcome: "failed", why: error instanceof Error ? error.message : "failed" };
   }
+  // The writer's own account of the turn: what it changed, or why it left a point (it can see Alex's calendar, the checker can't).
+  const [said] = await queryPg<{ text: string }>(
+    "select text from relay_talk where item_id = $1 and role = 'relay' and created_at >= $2::timestamptz order by created_at desc limit 1", [row.item_id, startedAt]);
   const [after] = await queryPg<{ version: string }>(
     "select m.updated_at::text as version from relay_draft d join mail_message m on m.id = d.mail_message_id where d.id = $1", [draftId]);
-  return after && after.version !== version ? { outcome: "fixed", version: after.version } : { outcome: "unchanged" };
+  const words = said?.text ? said.text.slice(0, 1500) : undefined;
+  return after && after.version !== version ? { outcome: "fixed", version: after.version, said: words } : { outcome: "unchanged", said: words };
 }

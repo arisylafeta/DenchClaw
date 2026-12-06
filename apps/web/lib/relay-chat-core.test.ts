@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clip, draftFlags, draftStatus, pastDates, relativeDay } from "./relay-chat-core";
+import { CALL_GAP_FLAG, cardSummary, clip, draftFlags, draftGaps, draftStatus, pastDates, relativeDay } from "./relay-chat-core";
 
 const now = new Date("2026-12-05T10:00:00Z");
 
@@ -24,10 +24,10 @@ describe("pastDates", () => {
 });
 
 describe("draft flags", () => {
-  it("lists gaps, past dates, stale 'tomorrow' and attachments", () => {
-    const body = "Hi Fabio,\n\n[BLANK: does tomorrow, Tue 1 Dec work] Please see the PO attached.";
+  it("lists a call-time gap, past dates, stale 'tomorrow' and attachments", () => {
+    const body = "Hi Fabio,\n\n[BLANK: does tomorrow, Tue 1 Dec, 15:05 work] Please see the PO attached.";
     expect(draftFlags(body, "2026-11-30T13:00:00Z", now)).toEqual([
-      "1 gap to fill", "mentions past date: Tue 1 Dec", "says today or tomorrow, but was written on an earlier day",
+      CALL_GAP_FLAG, "mentions past date: Tue 1 Dec", "says today or tomorrow, but was written on an earlier day",
       "mentions an attachment: Relay can't attach files yet",
     ]);
     expect(draftFlags("Hi Carl, the i4 pack is unlocked.", "2026-12-05T08:00:00Z", now)).toEqual([]);
@@ -35,5 +35,22 @@ describe("draft flags", () => {
   });
   it("clips long text", () => {
     expect(clip("a".repeat(10), 5)).toBe("aaaa…");
+  });
+});
+
+describe("gaps and the card line", () => {
+  it("splits Alex's gaps from call times and leaves price gaps to Relay", () => {
+    const body = "[BLANK: Alex's WhatsApp number] [BLANK: price for i4 pack (ref s1)] [BLANK: does Monday 7 Dec, 15:05 CET work, or an alternative time] [BLANK: lead time for 12 packs]";
+    expect(draftGaps(body)).toEqual({
+      needsYou: ["Alex's WhatsApp number", "lead time for 12 packs"],
+      callTimes: ["does Monday 7 Dec, 15:05 CET work, or an alternative time"],
+    });
+    expect(draftFlags("[BLANK: offer figure]", "2026-12-05T08:00:00Z", now)).toEqual([]); // a gap for Alex isn't "wrong"
+  });
+  it("sums a card up in one line", () => {
+    expect(cardSummary("ready", 0, 0)).toBe("ready");
+    expect(cardSummary("ready", 0, 1)).toBe("ready · 1 needs you");
+    expect(cardSummary("ready", 2, 1)).toBe("2 wrong · 1 needs you");
+    expect(cardSummary("stale", 2, 1)).toBe("stale");
   });
 });
