@@ -9,6 +9,7 @@ import { ErrorCard } from "./panels";
 import { displayTurns, WorkBlock } from "./work-block";
 import { transcriptBlocks } from "./transcript-blocks";
 import { NoticeLine } from "./notice-line";
+import { CopyTurnButton } from "./copy-turn-button";
 import { AttachmentChips } from "./attachment-chips";
 import { parseUserAttachments } from "./attachments";
 import { hasArtifactBlocks, splitArtifactBlocks } from "@/lib/mail-artifacts";
@@ -81,6 +82,7 @@ const TurnArticle = memo(function TurnArticle({ message, live, userHtml, renderM
         </div>;
       })() : (() => {
         const blocks = transcriptBlocks(message.segments);
+        const answerText = blocks.flatMap(block => block.type === "answer" ? [block.segment.text] : []).join("\n\n").trim();
         return <Fragment key={message.id}>
           {blocks.map((block, index) => {
             const next = blocks[index + 1];
@@ -88,6 +90,7 @@ const TurnArticle = memo(function TurnArticle({ message, live, userHtml, renderM
               ? <WorkBlock key={block.id} work={block.segments} live={live && message.pending && !message.steerBoundary && (index === blocks.length - 1 || block.segments.some(segment => segment.type === "tool" && segment.status === "running"))} answerStartedAt={next?.type === "answer" ? next.segment.startedAt : undefined} />
               : <div key={block.id} data-segment={block.segment.type} className="chat-prose chat-message-font text-sm break-words"><AnswerText text={block.segment.text} live={live && message.pending} renderMarkdown={renderMarkdown} onOpenArtifact={onOpenArtifact} onSendPrompt={onSendPrompt} /></div>;
           })}
+          {answerText && !(live && message.pending) && <div><CopyTurnButton text={answerText} /></div>}
         </Fragment>;
       })()}
       {(message.error_surface || message.error) && <ErrorCard error={message.error_surface} message={message.error} partial={message.partial} onRetry={onRetry} />}

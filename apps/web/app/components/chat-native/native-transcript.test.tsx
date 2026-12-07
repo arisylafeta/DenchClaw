@@ -22,6 +22,14 @@ function clarify(questions: NonNullable<NonNullable<GatewayEvent["payload"]>["qu
 }
 
 describe("native transcript", () => {
+  it("puts an always-visible copy button after a finished agent answer and copies its text", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const state = events([["message.start", {}], ["message.delta", { text: "Hello **there**" }], ["message.complete", {}]]);
+    render(<NativeTranscript state={state} callbacks={callbacks()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("Hello **there**"));
+  });
   it("opens own raw-file links through onOpenArtifact instead of navigating, and leaves other links alone", () => {
     const onOpenArtifact = vi.fn();
     const state = events([["message.start", {}], ["message.delta", { text: `[Clip](${window.location.origin}/api/workspace/raw-file?path=/ws/a.webm) and [Ext](https://foreign.test/x)` }], ["message.complete", {}]]);

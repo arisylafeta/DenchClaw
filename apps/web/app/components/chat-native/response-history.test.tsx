@@ -54,7 +54,7 @@ describe("assistant response history across continued tool rounds", () => {
     expectVisibleResponse(container, "Additional public commentary.");
     expectVisibleResponse(container, final);
     const article = container.querySelector('article[aria-label="assistant message"]')!;
-    expect([...article.children].map(node => node.getAttribute("data-segment"))).toEqual(["work", "text", "work", "text", "work", "text"]);
+    expect([...article.children].filter(node => node.hasAttribute("data-segment")).map(node => node.getAttribute("data-segment"))).toEqual(["work", "text", "work", "text", "work", "text"]);
     expect(container.querySelectorAll('[data-tool-id]')).toHaveLength(2);
     expect([...container.querySelectorAll('.chat-prose')].some(node => node.textContent?.includes("Private synthetic plan"))).toBe(false);
   });
