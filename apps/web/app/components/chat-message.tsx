@@ -1041,7 +1041,7 @@ type ChatMessageProps = {
 	copyable?: boolean;
 };
 
-export const ChatMessage = memo(function ChatMessage({ message, isStreaming, onSubagentClick, onFilePathClick, onQuestionAnswer, sessionId, voicePlaybackEnabled = false, userHtmlMap, copyable = false }: ChatMessageProps) {
+export const ChatMessage = memo(function ChatMessage({ message, isStreaming, onSubagentClick, onFilePathClick, onQuestionAnswer, sessionId, voicePlaybackEnabled = false, userHtmlMap, copyable = true }: ChatMessageProps) {
 	const isUser = message.role === "user";
 	const segments = useMemo(() => groupParts(message.parts), [message.parts]);
 	const speechText = useMemo(() => extractSpeechText(segments), [segments]);
@@ -1303,7 +1303,7 @@ export const ChatMessage = memo(function ChatMessage({ message, isStreaming, onS
 			})}
 			</AnimatePresence>
 			{!isStreaming && (showCopyAction || POSTHOG_KEY || (voicePlaybackEnabled && speechText)) && (
-				<div className="flex items-center gap-1 mt-1 opacity-50 hover:opacity-100 group-hover:opacity-100 transition-opacity">
+				<div className="flex items-center gap-1 mt-1 opacity-0 [@media(hover:none)]:opacity-60 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
 					{showCopyAction && <CopyMessageButton text={copyText} />}
 					{voicePlaybackEnabled && speechText && <MessageVoiceButton text={speechText} />}
 					{POSTHOG_KEY && <FeedbackButtons messageId={message.id} sessionId={sessionId} />}
