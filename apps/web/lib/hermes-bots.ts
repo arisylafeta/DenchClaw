@@ -11,15 +11,15 @@ export type BotScope = "personal" | "shared";
 export type BotConfig = { mode: BotMode; scope: BotScope; name?: string; freshChats?: boolean };
 
 const BOTS: Record<string, BotConfig> = {
-  sorcerer: { mode: "single", scope: "personal", name: "Sourcing Requests" },
+  sorcerer: { mode: "single", scope: "shared", name: "Sourcing Requests", freshChats: true },
   // Both, like Enricho: shared main chat on the Bots row, fresh private chats from New chat (Ari, 2 Dec 2026).
   papajules: { mode: "single", scope: "shared", name: "Jules Watcher", freshChats: true },
   dismantlercampaigns: { mode: "single", scope: "personal", name: "Dismantler Campaigns" },
   auctions: { mode: "single", scope: "personal", name: "Auctions" },
-  support: { mode: "single", scope: "personal", name: "Support" },
+  support: { mode: "single", scope: "shared", name: "Support", freshChats: true },
   // Both: a shared main chat on the Bots row, and fresh private chats from New chat (Ari, 30 Nov 2026).
   enricho: { mode: "single", scope: "shared", name: "Enricho", freshChats: true },
-  recyclops: { mode: "single", scope: "personal", name: "Recycling Requests" },
+  recyclops: { mode: "single", scope: "shared", name: "Recycling Requests", freshChats: true },
   usersuccess: { mode: "single", scope: "personal", name: "User Success" },
 };
 const MULTI: BotConfig = { mode: "multi", scope: "personal" };

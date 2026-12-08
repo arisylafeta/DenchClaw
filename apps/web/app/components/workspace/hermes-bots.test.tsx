@@ -12,10 +12,10 @@ const mine = { visibility: "private" as const, ownerId: "user-a", canShare: true
 const team = { ...mine, visibility: "team" as const, ownerId: "user-b", canShare: false, canDelete: false };
 const chat = (profile: string, id: string, updatedAt: number, extra: Partial<HermesConversation> = {}): HermesConversation =>
   ({ access: mine, key: conversationKey("solo", id, profile), id, kind: "solo", profile, title: `${profile} ${id}`, participants: [{ profile, name: profile }], updatedAt, working: false, source: "crm", ...extra });
-const main = chat("sorcerer", "main", 300);
-const older = chat("sorcerer", "older", 100);
-const cron = chat("sorcerer", "cron-run", 900, { source: "cron", access: team });
-const othersPrivate = chat("sorcerer", "theirs", 950, { access: { ...mine, ownerId: "user-b" } });
+const main = chat("auctions", "main", 300);
+const older = chat("auctions", "older", 100);
+const cron = chat("auctions", "cron-run", 900, { source: "cron", access: team });
+const othersPrivate = chat("auctions", "theirs", 950, { access: { ...mine, ownerId: "user-b" } });
 const alpha = chat("alpha", "a1", 200);
 
 let sessions: HermesConversation[];
@@ -33,7 +33,7 @@ beforeEach(() => {
     if (url === "/api/hermes/pins") return Response.json({ pins: [alpha.key] });
     if (url === "/api/hermes/conversations") {
       if (init?.method === "POST") return Response.json({ conversation: created });
-      return Response.json({ userId: "user-a", backend: "hermes", profiles: ["alpha", "papajules", "sorcerer"], sessions, warnings: [], groupsAvailable: true });
+      return Response.json({ userId: "user-a", backend: "hermes", profiles: ["alpha", "papajules", "auctions"], sessions, warnings: [], groupsAvailable: true });
     }
     return Response.json({ conversation: main, messages: [] });
   });
@@ -42,31 +42,31 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("bot config and main session", () => {
-  it("makes sorcerer and papajules single bots and everything else multi", () => {
-    expect(botConfig("sorcerer").mode).toBe("single");
+  it("makes auctions and papajules single bots and everything else multi", () => {
+    expect(botConfig("auctions").mode).toBe("single");
     expect(botConfig("papajules").mode).toBe("single");
     expect(botConfig("devon").mode).toBe("multi");
   });
   it("picks the user's newest ordinary chat, never scheduled runs or another user's private chat", () => {
-    expect(mainSession([main, older, cron, othersPrivate], "sorcerer", "user-a")?.key).toBe(main.key);
-    expect(mainSession([cron], "sorcerer", "user-a")).toBeNull();
+    expect(mainSession([main, older, cron, othersPrivate], "auctions", "user-a")?.key).toBe(main.key);
+    expect(mainSession([cron], "auctions", "user-a")).toBeNull();
     expect(mainSession([alpha], "alpha", "user-a")).toBeNull();
   });
   it("shows display names while keeping the profile id", () => {
-    expect(botName("sorcerer")).toBe("Sourcing Requests");
+    expect(botName("auctions")).toBe("Auctions");
     expect(botName("papajules")).toBe("Jules Watcher");
     expect(botName("recyclops")).toBe("Recycling Requests");
     expect(botName("devon")).toBe("devon");
   });
   it("lists only single bots", () => {
-    expect(botEntries(["alpha", "sorcerer", "papajules"], [main], "user-a").map((entry) => entry.profile)).toEqual(["papajules", "sorcerer"]);
+    expect(botEntries(["alpha", "auctions", "papajules"], [main], "user-a").map((entry) => entry.profile)).toEqual(["auctions", "papajules"]);
   });
 });
 
 describe("Bots section", () => {
   it("sits right under Pinned and keeps the main session off My chats", async () => {
     render(<Harness />);
-    await screen.findByRole("button", { name: "Open Sourcing Requests" });
+    await screen.findByRole("button", { name: "Open Auctions" });
     const order = [...document.querySelectorAll("[data-section]")].map((node) => node.getAttribute("data-section"));
     expect(order.slice(0, 3)).toEqual(["pinned", "bots", "mine"]);
     expect(screen.queryByRole("button", { name: `Open ${main.title}` })).toBeNull();
@@ -74,8 +74,8 @@ describe("Bots section", () => {
   });
   it("continues a single bot's main session without creating a chat", async () => {
     const user = userEvent.setup(); render(<Harness />);
-    await user.click(await screen.findByRole("button", { name: "Open Sourcing Requests" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Open Sourcing Requests" })).toHaveAttribute("aria-current", "true"));
+    await user.click(await screen.findByRole("button", { name: "Open Auctions" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Open Auctions" })).toHaveAttribute("aria-current", "true"));
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
   });
   it("creates a single bot's main session on first open and leaves multi bots out of Bots", async () => {
@@ -83,16 +83,16 @@ describe("Bots section", () => {
     await user.click(await screen.findByRole("button", { name: "Open Jules Watcher" }));
     await waitFor(() => expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1));
     expect(screen.queryByRole("button", { name: "New chat with alpha" })).toBeNull();
-    expect([...document.querySelectorAll("[data-bot]")].map((row) => row.getAttribute("data-bot")).sort()).toEqual(["papajules", "sorcerer"]);
+    expect([...document.querySelectorAll("[data-bot]")].map((row) => row.getAttribute("data-bot")).sort()).toEqual(["auctions", "papajules"]);
   });
   it("opens the main session when a single bot is picked in the new chat dialog", async () => {
     const user = userEvent.setup(); render(<Harness />);
-    await screen.findByRole("button", { name: "Open Sourcing Requests" });
+    await screen.findByRole("button", { name: "Open Auctions" });
     await user.click(screen.getByText("new solo"));
     const dialog = screen.getByRole("dialog", { name: "New chat" });
-    await user.click(within(dialog).getByText("Sourcing Requests"));
+    await user.click(within(dialog).getByText("Auctions"));
     await user.click(within(dialog).getByRole("button", { name: "Start chat" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Open Sourcing Requests" })).toHaveAttribute("aria-current", "true"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Open Auctions" })).toHaveAttribute("aria-current", "true"));
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
   });
 });
@@ -100,7 +100,7 @@ describe("Bots section", () => {
 describe("section heights", () => {
   it("gives My chats the remaining height and lets the user resize the others, persisting per user", async () => {
     render(<Harness />);
-    await screen.findByRole("button", { name: "Open Sourcing Requests" });
+    await screen.findByRole("button", { name: "Open Auctions" });
     expect((document.querySelector('[data-section="mine"]') as HTMLElement).style.flex).toBe("1 1 0px");
     const bots = document.querySelector('[data-section-body="bots"]') as HTMLElement;
     expect(bots.style.maxHeight).toBe("176px");
@@ -117,7 +117,7 @@ describe("section heights", () => {
   });
   it("lets no other section take My chats' slot when My chats is collapsed", async () => {
     const user = userEvent.setup(); render(<Harness />);
-    await screen.findByRole("button", { name: "Open Sourcing Requests" });
+    await screen.findByRole("button", { name: "Open Auctions" });
     await user.click(screen.getByRole("button", { name: /^My chats \d+$/ }));
     expect([...document.querySelectorAll<HTMLElement>("[data-section]")].some((node) => node.style.flex === "1 1 0px")).toBe(false);
   });
@@ -133,7 +133,7 @@ describe("section heights", () => {
   });
   it("hides scrollbars on the sidebar sections", async () => {
     render(<Harness />);
-    await screen.findByRole("button", { name: "Open Sourcing Requests" });
+    await screen.findByRole("button", { name: "Open Auctions" });
     for (const body of document.querySelectorAll("[data-section-body]")) expect(body).toHaveClass("no-scrollbar");
   });
 });
