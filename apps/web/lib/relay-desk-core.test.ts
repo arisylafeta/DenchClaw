@@ -233,7 +233,7 @@ describe("writing from Alex's note (Lime, 9 Dec 2026)", () => {
     expect(brief).toContain("Alex's note is a gist unless he wrote the email out");
     expect(brief).toContain('DocuSign "Completed"');
     expect(brief).toContain("A call further out");
-    expect(brief).toContain("a few times that work for you and Bartosz");
+    expect(brief).toContain("a few times that work for you and {colleague on the thread}");
     expect(brief).toContain("Offering a call in the next two weeks");
   });
 });

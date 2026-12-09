@@ -4,8 +4,8 @@ import { accessSync, constants } from "node:fs";
 import { identitySignatures, sameVersion, splitCopy } from "./mail-draft-actions";
 import { queryPg } from "./postgres";
 import { editRelayDraft, markDone, readRelayItem, RELAY_OWNER_EMAIL, RelayError, updateRelayItem } from "./relay";
-import { CHAT_HOLD_SECONDS, MAX_CHAT_SEND, approvalProblems, parseLondonTime, readToken, readTokenProblem, sendProblems } from "./relay-chat-act-core";
-import { internalSecret } from "./relay-learn";
+import { CHAT_HOLD_SECONDS, MAX_CHAT_SEND, approvalProblems, parseLondonTime, readTokenProblem, sendProblems } from "./relay-chat-act-core";
+import { readTokenFor } from "./relay-read";
 import { draftFlags } from "./relay-chat-core";
 import { chatDeskWrite, startDesk, waitForDesk } from "./relay-desk";
 import { attachFile } from "./relay-files";
@@ -214,9 +214,9 @@ export async function edit(owner: Owner, itemId: string, opts: { draftId?: strin
 async function requireRead(itemId: string, ownerId: string, given: string): Promise<void> {
   const item = await readRelayItem(itemId, ownerId);
   if (!item) { throw new RelayError(404, "No such email in Relay."); }
-  const secret = internalSecret();
-  if (!secret) { throw new RelayError(503, "Relay can't check the read just now. Try again shortly."); }
-  const problem = readTokenProblem(given, readToken(secret, item.id, item.last_message?.at ?? null));
+  const expected = await readTokenFor(item);
+  if (!expected) { throw new RelayError(503, "Relay can't check the read just now. Try again shortly."); }
+  const problem = readTokenProblem(given, expected);
   if (problem) { throw new RelayError(409, problem); }
 }
 

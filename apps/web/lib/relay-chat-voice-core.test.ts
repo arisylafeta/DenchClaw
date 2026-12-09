@@ -29,7 +29,7 @@ describe("portfolio", () => {
     expect(rules).toMatch(/gives a gist/);
     expect(rules).toMatch(/alex_words: true only for an email he wrote out or pasted himself/);
     expect(rules).toMatch(/DocuSign "Completed"/);
-    expect(rules).toMatch(/a few times that work for you and Bartosz/);
+    expect(rules).toContain("a few times that work for you and {colleague on the thread}");
     expect(rules).not.toMatch(/Keep every sentence he gave word for word/);
   });
 });

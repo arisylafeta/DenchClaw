@@ -68,11 +68,11 @@ export function parseLondonTime(text: string): Date | null {
 
 /**
  * The proof that the chat read the email before writing a reply to it: relay_email hands it out, relay_write and
- * relay_add_email need it. It is tied to the thread's newest message, so an email that arrives after the read needs a
- * fresh read. Keyed with the internal secret so it can't be made up.
+ * relay_add_email need it. It is tied to the thread's newest message (its id), so an email that arrives after the read
+ * needs a fresh read. Keyed with the internal secret so it can't be made up.
  */
-export function readToken(secret: string, itemId: string, newestAt: string | null): string {
-  return createHash("sha256").update(`relay-read:${secret}:${itemId}:${newestAt ?? "none"}`).digest("hex").slice(0, 16);
+export function readToken(secret: string, itemId: string, newestMessageId: string | null): string {
+  return createHash("sha256").update(`relay-read:${secret}:${itemId}:${newestMessageId ?? "none"}`).digest("hex").slice(0, 16);
 }
 
 /** Why the chat can't write yet, or null when the token shows it read the email as it is now. */
