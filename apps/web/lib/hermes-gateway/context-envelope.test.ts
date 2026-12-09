@@ -16,4 +16,12 @@ describe("generated context envelopes", () => {
     expect(stripAgentMessageContext(literal)).toBe(literal);
     expect(stripAgentMessageContext("[Selected table rows: example]\nNot a generated selection.\n\nKeep me")).toBe("[Selected table rows: example]\nNot a generated selection.\n\nKeep me");
   });
+  it("labels the sender outermost and strips it again", () => {
+    const sender = { displayName: "Sean", email: "sean@rebattery.io" };
+    const text = buildAgentMessage({ userText: "hi", workspaceContext: { filePath: "doc.md" }, sender });
+    expect(text.startsWith("[User: Sean <sean@rebattery.io>]\n\n[Context:")).toBe(true);
+    expect(stripAgentMessageContext(text)).toBe("hi");
+    expect(buildAgentMessage({ userText: "hi", sender })).toBe("[User: Sean <sean@rebattery.io>]\n\nhi");
+    expect(buildAgentMessage({ userText: "hi" })).toBe("hi");
+  });
 });

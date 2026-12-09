@@ -4,7 +4,7 @@ import { GOAL_ACTIONS, goalFromControl, type GoalSnapshot } from "../hermes-chat
 import { persistedSessionGoal } from "../hermes-session-goal";
 import { extname } from "node:path";
 import { z } from "zod";
-import { buildAgentMessage, stripAgentMessageContext, type WorkspaceContext } from "../agent-message";
+import { buildAgentMessage, stripAgentMessageContext, withSender, type WorkspaceContext } from "../agent-message";
 import { hydrateMessageImageAttachments, buildChatImageHydrationErrorMessage } from "../chat-image-attachments";
 import { conversationKey, type HermesConversation, type HermesMessage } from "../hermes-conversations";
 import { assertProfile, hermesProfiles, inviteToConversation, nativeFetch, readConversation, soloConversation } from "../hermes-native";
@@ -261,7 +261,7 @@ export class HermesChatService {
       if (!this.manager.session(retained)?.runtimeId) {resume = await this.manager.resumeSession(retained);}
       const runtime = this.manager.session(retained)?.runtimeId;
       const workspace = resolveAgentWorkspacePrefix();
-      const text = buildAgentMessage({ userText: prompt.text, workspaceContext: prompt.context, workspacePrefix: workspace });
+      const text = buildAgentMessage({ userText: prompt.text, workspaceContext: prompt.context, workspacePrefix: workspace, sender: actor });
       const hydrated = hydrateMessageImageAttachments(text, workspace);
       const hydrationError = buildChatImageHydrationErrorMessage(hydrated.skipped);
       if (hydrationError) {throw new ChatServiceError(400, hydrationError);}
@@ -491,7 +491,7 @@ export class HermesChatService {
     if (action === "steer") {
       if (typeof body.text !== "string" || !body.text.trim() || Buffer.byteLength(body.text) > 65_536) {throw new ChatServiceError(400, "invalid_text");}
       assertSafePrompt(actor, { text: body.text });
-      return this.manager.callSession(retained, body.mode === "redirect" ? "session.redirect" : "session.steer", { session_id: "", text: body.text });
+      return this.manager.callSession(retained, body.mode === "redirect" ? "session.redirect" : "session.steer", { session_id: "", text: withSender(body.text, actor) });
     }
     if (action === "approval" || action === "clarify") {
       const request = this.manager.pendingRequests(retained).find(request => request.method === action && (action === "approval" ? request.params.request_id === body.request_id : request.id === body.request_id));

@@ -63,13 +63,15 @@ export function buildAgentMessage(args: {
 	workspaceContext?: WorkspaceContext;
 	/** Optional workspace-root prefix (e.g. /home/ubuntu/.openclaw/work). */
 	workspacePrefix?: string | null;
+	/** The logged-in CRM user, so agents can tell apart people sharing one conversation. */
+	sender?: { displayName: string; email: string } | null;
 }): string {
-	const { userText, workspaceContext, workspacePrefix } = args;
+	const { userText, workspaceContext, workspacePrefix, sender } = args;
 	let message = workspacePrefix ? absolutizeAttachedFiles(userText, workspacePrefix) : userText;
 
 	const ctx = workspaceContext;
 	if (!ctx) {
-		return message;
+		return withSender(message, sender);
 	}
 
 	if (ctx.filePath) {
@@ -96,12 +98,24 @@ export function buildAgentMessage(args: {
 		message = `${formatTableSelectionContext(ctx.tableSelection)}\n\n${message}`;
 	}
 
-	return message;
+	return withSender(message, sender);
+}
+
+const SENDER_BLOCK = /^\[User: [^\n\]]*\]\n\n/;
+
+/** Label who wrote the message; always the outermost prefix so it strips at offset zero. */
+export function withSender(message: string, sender?: { displayName: string; email: string } | null): string {
+	if (!sender) {return message;}
+	const clean = (value: string) => value.replace(/[\r\n\[\]<>]+/g, " ").trim();
+	const name = clean(sender.displayName);
+	const email = clean(sender.email);
+	const label = name && email ? `${name} <${email}>` : name || email;
+	return label ? `[User: ${label}]\n\n${message}` : message;
 }
 
 /** Undo only the agent-only blocks emitted by buildAgentMessage; preserve attachment cards. */
 export function stripAgentMessageContext(text: string, workspacePrefix?: string | null): string {
-	let remaining = workspacePrefix ? relativizeAttachedFiles(text, workspacePrefix) : text;
+	let remaining = (workspacePrefix ? relativizeAttachedFiles(text, workspacePrefix) : text).replace(SENDER_BLOCK, "");
 	// Match the generated header, count, columns and preview lines, only at offset zero.
 	const table = /^\[Selected table (rows|cells): [^\n]+\]\n\d+ rows?(?: x \d+ columns?)? selected\.\nColumns: [^\n]*(?:\n- (?:row \d+ \([^\n]*|\.\.\.\d+ more selected (?:rows|cells)))*\n\n/;
 	remaining = remaining.replace(table, "");

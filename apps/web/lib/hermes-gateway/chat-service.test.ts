@@ -323,7 +323,7 @@ describe("gateway chat service", () => {
     socket.busy = true;
     const steered = await service.sendPrompt(key, { text: "use the other API" }, actor);
     expect(steered.status).toBe("steered");
-    expect(socket.frames.find(frame => frame.method === "session.steer")?.params).toMatchObject({ text: "use the other API" });
+    expect(socket.frames.find(frame => frame.method === "session.steer")?.params).toMatchObject({ text: "[User: Synthetic owner <ari@rebattery.io>]\n\nuse the other API" });
     expect(socket.frames.some(frame => frame.method === "prompt.submit")).toBe(false);
     socket.busy = false; socket.frames.length = 0;
     const started = await service.sendPrompt(key, { text: "new turn" }, actor);
@@ -335,7 +335,7 @@ describe("gateway chat service", () => {
     socket.steerUnsupported = true;
     const started = await service.sendPrompt(key, { text: "let's continue" }, actor);
     expect(started.status).toBe("streaming");
-    expect(socket.frames.find(frame => frame.method === "prompt.submit")?.params).toMatchObject({ text: "let's continue" });
+    expect(socket.frames.find(frame => frame.method === "prompt.submit")?.params).toMatchObject({ text: "[User: Synthetic owner <ari@rebattery.io>]\n\nlet's continue" });
   });
   it("allows a freshly created CRM runtime before its first durable row exists", async () => {
     const conversation = await service.createGatewayConversation(["ari"], actor);
@@ -374,8 +374,8 @@ describe("gateway chat service", () => {
   });
   it("resolves viewed files and image paths in the source workspace, not the bot workspace", async () => {
     await service.sendPrompt(key, { text: "inspect", context: { filePath: "doc.md" } }, actor);
-    expect(socket.frames.find(frame => frame.method === "prompt.submit")?.params).toMatchObject({ text: "[Context: workspace file '/source-workspace/doc.md']\n\ninspect", });
-    expect(hydrateMessageImageAttachments).toHaveBeenCalledWith("[Context: workspace file '/source-workspace/doc.md']\n\ninspect", "/source-workspace");
+    expect(socket.frames.find(frame => frame.method === "prompt.submit")?.params).toMatchObject({ text: "[User: Synthetic owner <ari@rebattery.io>]\n\n[Context: workspace file '/source-workspace/doc.md']\n\ninspect", });
+    expect(hydrateMessageImageAttachments).toHaveBeenCalledWith("[User: Synthetic owner <ari@rebattery.io>]\n\n[Context: workspace file '/source-workspace/doc.md']\n\ninspect", "/source-workspace");
   });
   it("reads durable history when the gateway is unavailable", async () => {
     vi.spyOn(manager, "call").mockRejectedValue(new Error("offline"));
