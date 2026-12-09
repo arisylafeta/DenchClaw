@@ -203,6 +203,8 @@ function scanWorkspaceNames(stateDir: string): string[] {
         .filter(
           (e) =>
             e.name !== DEFAULT_PROFILE &&
+            // "agent-*" profiles serve platform agents (MCP), not CRM chats: keep them out of the sidebar.
+            !e.name.startsWith("agent-") &&
             e.isDirectory() &&
             existsSync(join(profilesRoot, e.name, "config.yaml")),
         )

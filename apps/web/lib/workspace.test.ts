@@ -226,7 +226,7 @@ describe("workspace utilities", () => {
       });
       mockReaddir.mockImplementation((dir) => {
         if (String(dir) === profilesRoot) {
-          return [makeDirent("the-enricher", true)] as unknown as never[];
+          return [makeDirent("the-enricher", true), makeDirent("agent-demand", true)] as unknown as never[];
         }
         return [] as unknown as never[];
       });
@@ -235,6 +235,7 @@ describe("workspace utilities", () => {
         join(hermesRoot, "workspace"),
         join(enricherRoot, "config.yaml"),
         join(enricherRoot, "workspace"),
+        join(profilesRoot, "agent-demand", "config.yaml"),
       ].includes(String(p)));
 
       expect(discoverWorkspaces()).toEqual([
