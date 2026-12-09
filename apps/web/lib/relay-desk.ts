@@ -31,6 +31,8 @@ import { chatWant, chatWants } from "./relay-wants";
 import { attachFile, listFiles } from "./relay-files";
 import { chatVoice } from "./relay-chat-voice";
 import { plainEmail } from "./relay-chat-voice-core";
+import { readToken } from "./relay-chat-act-core";
+import { internalSecret } from "./relay-learn";
 import { hasPriceMarker, type ToKind } from "./relay-talk-core";
 import { addTurn, draftRows, guardOf, isSent, type TalkRow } from "./relay-talk";
 import {
@@ -299,7 +301,11 @@ export async function chatTool(tool: ChatTool, raw: unknown): Promise<string> {
     case "relay_email": {
       const id = str(a, "item_id");
       if (!id) throw new RelayError(400, "item_id is required (from relay_inbox or relay_person).");
-      return JSON.stringify(await deskState(await ownItem(id, ownerId), ownerId));
+      const item = await ownItem(id, ownerId);
+      const state = await deskState(item, ownerId);
+      // The chat's proof of reading: relay_write and relay_add_email need it (relay-chat-act-core.ts).
+      const secret = internalSecret();
+      return JSON.stringify({ ...(secret ? { read_token: readToken(secret, item.id, item.last_message?.at ?? null) } : {}), ...state });
     }
     case "relay_person": {
       const who = str(a, "who");

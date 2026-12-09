@@ -1,10 +1,13 @@
 /**
  * Writing as Alex in his Claude chat, the pure part: the email rules (from his 102 drafts in "Emails - Drafting" and his
- * edits of them, 30 Oct to 4 Dec 2026) and picking the edit pairs and portfolio entries that fit one email.
+ * edits of them, 30 Oct to 4 Dec 2026, and the Lime reply of 9 Dec: read the thread, gist versus his words) and picking the edit pairs and portfolio entries that fit one email.
  */
 
 export const CHAT_EMAIL_RULES = [
-  "Work like \"Emails - Drafting\": Alex gives a gist (often a few words, sometimes his exact sentences). Look up what you need first (the thread, his other threads with them, WhatsApp, the CRM and marketplace), then write the email in his voice. Keep every sentence he gave word for word; fix only typos and clarity.",
+  "Work like \"Emails - Drafting\": read the email first with relay_email (the whole thread, everyone on it, cc too, and what was already said); relay_write and relay_add_email need its read_token. Then look up what else you need (his other threads with them, WhatsApp, the CRM and marketplace) and write the email in his voice.",
+  "His words: when Alex writes out or pastes the email itself, keep every sentence word for word and fix only typos and clarity. When he gives a gist (\"say sorry we've been busy, shall we line up a call?\"), keep his meaning and his key phrases but write natural sentences, joining his clauses (\"Apologies, it's been a busy few weeks with end-of-year projects and I must have missed the NDA Sunny sent over.\"), never short choppy lines.",
+  "Don't write that something is done (signed, sent, paid, attached, booked) unless his email shows it (a DocuSign \"Completed\" email, his sent message, the payment) or he said it in the chat. Otherwise ask him first.",
+  "A call: name everyone on the thread. For a call further out (next month, \"in January\"), ask them for times: \"Let me know a few times that work for you and Bartosz, and I can send over a calendar invite.\" For a call in the next two weeks, offer two times from relay_call_slots.",
   "Write from his own emails first (his last emails to this person, then his replies to similar emails, then the voice guide). The portfolio is for moves, never wording or facts. Where they disagree, his own habits win.",
   "Plain text. No bold, headings or markdown in the email. Bullets only for a list of items (packs, documents, questions), as simple \"- \" lines; numbered questions are fine.",
   "Short: about 110 words, unless specs or prices need more. Two to four short paragraphs.",
@@ -13,7 +16,7 @@ export const CHAT_EMAIL_RULES = [
   "Sign off \"Thanks,\" when the email asks them for something, otherwise \"Best,\", or match how he signs off with this person. Then \"Alex\". Never write the signature block.",
   "Candid founder, plain, not effusive: no \"great news\", no pitch language, no jokes he didn't make. When asked for warmer, add one human line, not three.",
   "Answer in the chat with the email first (as a quote), then at most four short bullets: where it stands, and what to check before sending. No essays.",
-  "Save it in Relay with relay_write (the reply) or relay_add_email (an email that goes with it), never as a Gmail draft. When the words are Alex's, pass alex_words: true.",
+  "Save it in Relay with relay_write (the reply) or relay_add_email (an email that goes with it), never as a Gmail draft. Pass alex_words: true only for an email he wrote out or pasted himself, never for a gist you wrote up.",
 ];
 
 export type EditPair = { source: string; to: string | null; contact_type: string | null; draft: string; sent: string; sent_at: string };

@@ -226,3 +226,14 @@ describe("fix-up turn", () => {
     expect(deskPrompt("ahead", "")).toBe("Write the first reply to this email.");
   });
 });
+
+describe("writing from Alex's note (Lime, 9 Dec 2026)", () => {
+  const brief = buildBrief({ mode: "quick", state: STATE, rules: [], voice: null, now: new Date("2026-12-09T17:00:00Z") });
+  it("treats his note as a gist, checks what it says is done, and asks for times for a call further out", () => {
+    expect(brief).toContain("Alex's note is a gist unless he wrote the email out");
+    expect(brief).toContain('DocuSign "Completed"');
+    expect(brief).toContain("A call further out");
+    expect(brief).toContain("a few times that work for you and Bartosz");
+    expect(brief).toContain("Offering a call in the next two weeks");
+  });
+});

@@ -3,8 +3,9 @@ import { execFile } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { identitySignatures, sameVersion, splitCopy } from "./mail-draft-actions";
 import { queryPg } from "./postgres";
-import { editRelayDraft, markDone, RELAY_OWNER_EMAIL, RelayError, updateRelayItem } from "./relay";
-import { CHAT_HOLD_SECONDS, MAX_CHAT_SEND, approvalProblems, parseLondonTime, sendProblems } from "./relay-chat-act-core";
+import { editRelayDraft, markDone, readRelayItem, RELAY_OWNER_EMAIL, RelayError, updateRelayItem } from "./relay";
+import { CHAT_HOLD_SECONDS, MAX_CHAT_SEND, approvalProblems, parseLondonTime, readToken, readTokenProblem, sendProblems } from "./relay-chat-act-core";
+import { internalSecret } from "./relay-learn";
 import { draftFlags } from "./relay-chat-core";
 import { chatDeskWrite, startDesk, waitForDesk } from "./relay-desk";
 import { attachFile } from "./relay-files";
@@ -209,6 +210,16 @@ export async function edit(owner: Owner, itemId: string, opts: { draftId?: strin
   return { writer_says: said?.text ?? null, drafts: rows.map((r) => ({ ...summary(r), body: r.body_text })), checks };
 }
 
+/** A reply written in the chat needs proof the chat read the email as it is now (relay_email's read_token). */
+async function requireRead(itemId: string, ownerId: string, given: string): Promise<void> {
+  const item = await readRelayItem(itemId, ownerId);
+  if (!item) { throw new RelayError(404, "No such email in Relay."); }
+  const secret = internalSecret();
+  if (!secret) { throw new RelayError(503, "Relay can't check the read just now. Try again shortly."); }
+  const problem = readTokenProblem(given, readToken(secret, item.id, item.last_message?.at ?? null));
+  if (problem) { throw new RelayError(409, problem); }
+}
+
 export async function chatAct(tool: string, raw: unknown): Promise<unknown> {
   const args = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const str = (k: string) => (typeof args[k] === "string" ? (args[k] as string).trim() : "");
@@ -234,6 +245,7 @@ export async function chatAct(tool: string, raw: unknown): Promise<unknown> {
     case "relay_write": {
       // The reply, written in the chat (or Alex's own words: alex_words). Replaces Relay's reply as one change, with Undo.
       const itemId = need("item_id");
+      await requireRead(itemId, owner.id, str("read_token"));
       const said = await chatDeskWrite(itemId, "relay_write_reply", { body: need("body"), subject: str("subject") || undefined,
         reason: args.alex_words === true ? "Alex's words, in his Claude chat" : "Written in Alex's Claude chat" }, args.alex_words === true ? "alex" : "relay", dryRun);
       if (!dryRun) await addTurn(itemId, owner.id, "relay", args.alex_words === true ? "The reply now has Alex's own wording (from his Claude chat)." : "The reply was rewritten in Alex's Claude chat.", "all", null);
@@ -242,6 +254,7 @@ export async function chatAct(tool: string, raw: unknown): Promise<unknown> {
     case "relay_add_email": {
       // An email that goes with this one (to a supplier, a partner, someone new), written in the chat.
       const itemId = need("item_id");
+      await requireRead(itemId, owner.id, str("read_token"));
       const said = await chatDeskWrite(itemId, "relay_add_email", {
         to: need("to"), to_kind: str("to_kind") || "other", subject: need("subject"), body: need("body"), send_mode: str("send_mode") || "with_reply",
         send_at: str("send_at") || null, why: str("why") || "Written in Alex's Claude chat", on_thread: args.on_thread === true,

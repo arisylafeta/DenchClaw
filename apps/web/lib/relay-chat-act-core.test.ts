@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalProblems, MAX_CHAT_SEND, parseLondonTime, sendProblems } from "./relay-chat-act-core";
+import { approvalProblems, MAX_CHAT_SEND, parseLondonTime, readToken, readTokenProblem, sendProblems } from "./relay-chat-act-core";
 
 const same = (a: string, b: string) => a === b;
 
@@ -36,5 +36,22 @@ describe("times Alex gives", () => {
     expect(parseLondonTime("2026-12-10")?.toISOString()).toBe("2026-12-10T08:00:00.000Z");
     expect(parseLondonTime("2026-12-08T09:00:00Z")?.toISOString()).toBe("2026-12-08T09:00:00.000Z");
     expect(parseLondonTime("Tuesday")).toBeNull();
+  });
+});
+
+describe("reading before writing", () => {
+  const secret = "s".repeat(40);
+  it("gives the same token for the same email as it stands, and a new one once a new email arrives", () => {
+    const now = readToken(secret, "item-1", "2026-12-09T16:38:13Z");
+    expect(readToken(secret, "item-1", "2026-12-09T16:38:13Z")).toBe(now);
+    expect(readToken(secret, "item-1", "2026-12-09T17:20:40Z")).not.toBe(now);
+    expect(readToken(secret, "item-2", "2026-12-09T16:38:13Z")).not.toBe(now);
+    expect(readToken("t".repeat(40), "item-1", "2026-12-09T16:38:13Z")).not.toBe(now);
+  });
+  it("refuses a reply written without reading the email, or after it changed", () => {
+    const now = readToken(secret, "item-1", "2026-12-09T16:38:13Z");
+    expect(readTokenProblem("", now)).toMatch(/call relay_email/);
+    expect(readTokenProblem(readToken(secret, "item-1", "2026-12-01T00:00:00Z"), now)).toMatch(/changed since you read it/);
+    expect(readTokenProblem(now, now)).toBeNull();
   });
 });

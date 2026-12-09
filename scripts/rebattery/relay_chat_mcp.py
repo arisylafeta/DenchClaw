@@ -34,15 +34,17 @@ ACT_TOOLS: list[dict[str, Any]] = [
      "way the approval drops: show him the result and ask for \"ok\" again. Nothing is sent.",
      "inputSchema": _schema({"item_id": _ITEM, "draft_id": _S, "replace": {"type": "object", "properties": {"from": _S, "to": _S}},
                              "instruction": _S, "dry_run": _DRY}, ["item_id"]), "annotations": CHANGE},
-    {"name": "relay_write", "description": "Saves the reply you wrote with Alex (or his own words: alex_words true) as Relay's reply to this email, "
-     "in place of the old one (Undo keeps it). Plain text; bold and markdown are removed. Same checks as Relay's writer (buyer/supplier details, "
+    {"name": "relay_write", "description": "Saves the reply you wrote with Alex as Relay's reply to this email (alex_words true only when he wrote out or "
+     "pasted the email himself, never for a gist you wrote up). Needs read_token from relay_email: read the thread first. Replaces the old reply "
+     "(Undo keeps it). Plain text; bold and markdown are removed. Same checks as Relay's writer (buyer/supplier details, "
      "prices). The approval drops: show it and ask for ok. Nothing is sent.",
-     "inputSchema": _schema({"item_id": _ITEM, "body": _S, "subject": _S, "alex_words": {"type": "boolean"}, "dry_run": _DRY}, ["item_id", "body"]), "annotations": CHANGE},
+     "inputSchema": _schema({"item_id": _ITEM, "read_token": _S, "body": _S, "subject": _S, "alex_words": {"type": "boolean"}, "dry_run": _DRY},
+                           ["item_id", "read_token", "body"]), "annotations": CHANGE},
     {"name": "relay_add_email", "description": "Adds an email that goes with this one (to a supplier, partner or anyone else), written in the chat: "
      "to, to_kind (buyer, supplier or other), subject, body, on_thread (reply on their thread with Alex) and send_mode (with_reply by default). "
-     "Same checks as Relay's writer. Nothing is sent.",
-     "inputSchema": _schema({"item_id": _ITEM, "to": _S, "to_kind": _S, "subject": _S, "body": _S, "on_thread": {"type": "boolean"}, "send_mode": _S,
-                             "send_at": _S, "why": _S, "alex_words": {"type": "boolean"}, "dry_run": _DRY}, ["item_id", "to", "subject", "body"]), "annotations": CHANGE},
+     "Needs read_token from relay_email. Same checks as Relay's writer. Nothing is sent.",
+     "inputSchema": _schema({"item_id": _ITEM, "read_token": _S, "to": _S, "to_kind": _S, "subject": _S, "body": _S, "on_thread": {"type": "boolean"}, "send_mode": _S,
+                             "send_at": _S, "why": _S, "alex_words": {"type": "boolean"}, "dry_run": _DRY}, ["item_id", "read_token", "to", "subject", "body"]), "annotations": CHANGE},
     {"name": "relay_attach", "description": "Attaches a file to a draft, from relay_files (message_id and file). A file someone sent us that goes to "
      "anyone else is cleaned of who sent it first (names, company, contacts, test-report ids, QR codes) and the answer lists preview images of the "
      "cleaned pages: Read them and show Alex before he says ok. Word or Excel from a third party is refused. name: a neutral filename for a cleaned copy. "
@@ -77,7 +79,8 @@ TOOLS: list[dict[str, Any]] = [
      "(dropped), and the people Alex is waiting on (waiting_on_them). Start here for 'what emails do I need to reply to'. Read only.",
      "inputSchema": _schema({"limit": {"type": "integer", "description": "Cards in full, default 15, at most 40."}}), "annotations": READ},
     {"name": "relay_email", "description": "One email in full by item_id (from relay_inbox or relay_person): the whole thread cleaned, Relay's drafts with "
-     "versions, the stock that fits with Relay's prices, their other waiting emails, related threads with suppliers, and Alex's rules. Read only.",
+     "versions, the stock that fits with Relay's prices, their other waiting emails, related threads with suppliers, and Alex's rules. Read it before "
+     "writing any reply: its read_token is what relay_write and relay_add_email need. Read only.",
      "inputSchema": _schema({"item_id": _S}, ["item_id"]), "annotations": READ},
     {"name": "relay_person", "description": "Everything on one person or company (email address, name or company): their addresses Relay counts as one person, "
      "their emails in Relay (open first) and Alex's threads with them. Read only.",

@@ -54,3 +54,11 @@ def test_the_desk_server_keeps_its_own_tools():
     names = [t["name"] for t in s.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]]
     assert "relay_write_reply" in names and "relay_inbox" not in names
     assert json.dumps(s.call_tool("relay_inbox", {})).count("Unknown tool") == 1
+
+
+def test_writing_a_reply_needs_the_read_token_from_relay_email():
+    by_name = {t["name"]: t for t in rc.TOOLS}
+    for name in ("relay_write", "relay_add_email"):
+        assert "read_token" in by_name[name]["inputSchema"]["required"]
+        assert "relay_email" in by_name[name]["description"]
+    assert "read_token" in by_name["relay_email"]["description"]

@@ -2,6 +2,7 @@
  * Relay in Alex's Claude chat, the acting part's pure rules: what "ok" needs before it approves a draft, what "send"
  * needs before anything goes, and reading the times he types. The server side is relay-chat-act.ts.
  */
+import { createHash } from "node:crypto";
 import { londonWallToUtc } from "./relay-send-time";
 
 /** At most this many emails go in one "send" from the chat. */
@@ -63,4 +64,20 @@ export function parseLondonTime(text: string): Date | null {
   const time = m[2] ? `${m[2].padStart(2, "0")}:${m[3]}` : "08:00";
   const d = londonWallToUtc(m[1], time);
   return Number.isFinite(d.getTime()) ? d : null;
+}
+
+/**
+ * The proof that the chat read the email before writing a reply to it: relay_email hands it out, relay_write and
+ * relay_add_email need it. It is tied to the thread's newest message, so an email that arrives after the read needs a
+ * fresh read. Keyed with the internal secret so it can't be made up.
+ */
+export function readToken(secret: string, itemId: string, newestAt: string | null): string {
+  return createHash("sha256").update(`relay-read:${secret}:${itemId}:${newestAt ?? "none"}`).digest("hex").slice(0, 16);
+}
+
+/** Why the chat can't write yet, or null when the token shows it read the email as it is now. */
+export function readTokenProblem(given: string, expected: string): string | null {
+  if (!given) { return "Read the email first: call relay_email for this item and pass its read_token. It shows the whole thread, everyone on it (cc too) and what was already said."; }
+  if (given !== expected) { return "The thread has changed since you read it (a new email came in). Call relay_email again and pass the new read_token."; }
+  return null;
 }

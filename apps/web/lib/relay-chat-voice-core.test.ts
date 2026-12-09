@@ -22,6 +22,16 @@ describe("portfolio", () => {
     expect(CHAT_EMAIL_RULES.join(" ")).toMatch(/word for word/);
     expect(CHAT_EMAIL_RULES.join(" ")).toMatch(/never as a Gmail draft/);
   });
+  it("reads the thread first, writes a gist as natural sentences, checks what it says is done, and names everyone for a call", () => {
+    const rules = CHAT_EMAIL_RULES.join(" ");
+    expect(rules).toMatch(/read the email first with relay_email/);
+    expect(rules).toMatch(/read_token/);
+    expect(rules).toMatch(/gives a gist/);
+    expect(rules).toMatch(/alex_words: true only for an email he wrote out or pasted himself/);
+    expect(rules).toMatch(/DocuSign "Completed"/);
+    expect(rules).toMatch(/a few times that work for you and Bartosz/);
+    expect(rules).not.toMatch(/Keep every sentence he gave word for word/);
+  });
 });
 
 describe("plain email", () => {
