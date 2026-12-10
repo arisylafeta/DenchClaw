@@ -22,6 +22,18 @@ def unsubscribe(author, purpose, transport):
             'Unsubscribe: ' + url)
 
 
+# The sender details a recipient sees, by how the email goes out. An approved draft is held to these only: a change to
+# anything else on the identity (a newsletter stream added to a Gmail sender, 3 Dec 2026) must not stop a one-to-one email.
+SENDER_KEYS = {'gmail': ('address', 'display_name', 'reply_to', 'gmail_account'),
+               'postmark': ('address', 'display_name', 'reply_to', 'postmark_stream')}
+
+
+def sender_changes(snapshot, author, transport):
+    """The sender details that changed since the draft was approved, for its transport ([] when none did)."""
+    keys = SENDER_KEYS['postmark' if str(transport or '').startswith('postmark') else 'gmail']
+    return [key for key in keys if key in (snapshot or {}) and author.get(key) != snapshot.get(key)]
+
+
 def identity(db, key, purpose, transport=None):
     with dict_cursor(db) as cur:
         cur.execute('select * from mail_identity where key=%s', (key,))

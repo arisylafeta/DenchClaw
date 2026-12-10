@@ -88,3 +88,34 @@ export function senderKeyOf(value: string): SenderKey | null {
   const v = value.trim().toLowerCase().replace(/@.*$/, "").replace(/@$/, "");
   return isSenderKey(v) ? v : (SENDERS.find((s) => s.address === value.trim().toLowerCase())?.key ?? null);
 }
+
+/**
+ * A send that didn't go, or a draft the mail check refuses, in Alex's words: what happened and what to do. The mail
+ * tool's rule names (rebattery_mail) and the send runner's (relay_send.py) on the left.
+ */
+export function sendProblemWords(rule: string, detail: Record<string, unknown> = {}): string {
+  const changed = Array.isArray(detail.changed) ? (detail.changed as string[]).map((k) => k.replace(/_/g, " ")).join(", ") : "";
+  const words: Record<string, string> = {
+    approval_identity_mismatch: `the sender's details changed since this was written${changed ? ` (${changed})` : ""}: switch it to its sender again with relay_from, or ask Ari`,
+    thread_has_reply: "they wrote again before it went: read their new email, then approve it again",
+    they_replied: "they wrote again before it went: read their new email, then approve it again",
+    schedule_changed: "it was edited after you said send: approve it again, then send",
+    schedule_missed: "its send time passed while Relay's sender was down: say send again",
+    schedule_invalid: "the send had no approver on record: approve it again, then send",
+    live_send_disabled: "sending is switched off on the server",
+    gmail_auth_unavailable: "Gmail's sign-in failed on the server, so nothing could go: try again in a few minutes, or ask Ari",
+    gmail_send_as_missing: "Gmail can't send as this address yet (Settings, Accounts, Send mail as)",
+    recipient_suppressed: "the recipient is on the do-not-email list (a bounce or a complaint)",
+    recipient_opted_out: "the recipient opted out of email from us",
+    recipient_unverified: "the recipient's address isn't verified yet",
+    literal_merge_token: "a placeholder like {first_name} is still in the email",
+    approval_digest_mismatch: "it changed after it was approved: approve it again, then send",
+    approval_stale: "its approval is out of date: approve it again, then send",
+    reply_anchor_missing: "the email it replies to can't be found in Gmail yet: try again in a few minutes",
+    gmail_reply_anchor_missing: "the email it replies to can't be found in Gmail yet: try again in a few minutes",
+    identity_unavailable: "its sender is switched off: move it to another sender with relay_from",
+    signature_missing: "a team-inbox email needs the team signature",
+    not_a_draft: "it has already been sent or is being sent",
+  };
+  return words[rule] ?? `the mail check refused it (${rule.replace(/_/g, " ")})`;
+}

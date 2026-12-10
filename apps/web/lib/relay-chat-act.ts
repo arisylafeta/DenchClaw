@@ -4,7 +4,7 @@ import { accessSync, constants } from "node:fs";
 import { identitySignatures, sameVersion, splitCopy } from "./mail-draft-actions";
 import { queryPg } from "./postgres";
 import { editRelayDraft, markDone, readRelayItem, RELAY_OWNER_EMAIL, RelayError, updateRelayItem } from "./relay";
-import { CHAT_HOLD_SECONDS, MAX_CHAT_SEND, approvalProblems, parseLondonTime, readTokenProblem, senderKeyOf, sendProblems } from "./relay-chat-act-core";
+import { CHAT_HOLD_SECONDS, MAX_CHAT_SEND, approvalProblems, parseLondonTime, readTokenProblem, senderKeyOf, sendProblemWords, sendProblems } from "./relay-chat-act-core";
 import { readTokenFor } from "./relay-read";
 import { draftFlags } from "./relay-chat-core";
 import { chatDeskWrite, startDesk, waitForDesk } from "./relay-desk";
@@ -49,6 +49,28 @@ async function approvals(ids: string[]): Promise<Map<string, ApprovalRow>> {
             case when d.checked_version = m.updated_at::text then array(select jsonb_array_elements_text(coalesce(d.checks->'must_fix', '[]'::jsonb))) end as must_fix
        from relay_draft d join mail_message m on m.id = d.mail_message_id where d.id = any($1)`, [ids]);
   return new Map(rows.map((r) => [r.id, r]));
+}
+
+const MAIL_CLI = process.env.RELAY_MAIL_CLI || "/usr/local/bin/rebattery-mail";
+
+/**
+ * The mail tool's own send-time checks, run now without sending (rebattery-mail check): sender, content, signature,
+ * recipients, a reply on the thread. Plain-words problems, one per draft that would be refused; [] when all would go.
+ */
+async function mailReady(rows: TalkRow[]): Promise<string[]> {
+  const problems: string[] = [];
+  for (const r of rows) {
+    if (!r.mail_message_id) continue;
+    const answer = await new Promise<Record<string, unknown> | null>((resolve) => {
+      execFile(MAIL_CLI, ["check", r.mail_message_id!], { timeout: 60_000, maxBuffer: 1 << 20 }, (_error, stdout) => {
+        try { resolve(JSON.parse(stdout || "null")); } catch { resolve(null); }
+      });
+    });
+    if (!answer) continue; // the check itself couldn't run: the send keeps its own gate, so don't block on it
+    const refused = typeof answer.refused === "string" ? [{ refused: answer.refused, ...answer }] : (answer.problems as Record<string, unknown>[] | undefined) ?? [];
+    for (const p of refused) problems.push(`${label(r)}: ${sendProblemWords(String(p.refused), p)}.`);
+  }
+  return problems;
 }
 
 const label = (r: TalkRow) => (r.role === "primary" ? "The reply" : `The email to ${r.to_emails.join(", ") || "them"}`);
@@ -96,6 +118,9 @@ export async function approve(owner: Owner, itemId: string, anyway: string | nul
   if (!rows.length) throw new RelayError(409, "There's no draft on this email to approve.");
   const ready = await readiness(rows);
   const problems = approvalProblems(ready.map((d) => ({ label: d.label, wrong: d.wrong, gaps: d.gaps, hasRecipient: d.row.to_emails.length > 0 })), !!anyway);
+  // The mail tool's own send-time checks, now: what would stop it at send is found at "ok" (10 Dec 2026: two replies
+  // were refused two minutes after "send" for a sender setting, and nobody heard).
+  if (!problems.length) problems.push(...await mailReady(rows));
   if (problems.length) throw new RelayError(409, `Not approved. ${problems.join(" ")}`);
   if (!dryRun) {
     for (const d of ready) {
@@ -135,6 +160,7 @@ export async function send(owner: Owner, itemIds: string[] | null, at: Date | nu
         label: d.label, version: d.row.updated_at, approved: d.approval?.approved_version ?? null, wrongNow: d.wrong, override: d.approval?.approved_note ?? null,
       })), (a, b) => sameVersion(a, b));
       if (!ready.length) problems.push("There's nothing here to send.");
+      if (!problems.length) problems.push(...await mailReady(ready.map((d) => d.row)));
       if (problems.length) refused.push({ item_id: itemId, why: problems.join(" ") });
       else plan.push({ itemId, rows: ready.map((d) => d.row) });
     } catch (error) {
@@ -159,6 +185,36 @@ export async function send(owner: Owner, itemIds: string[] | null, at: Date | nu
     }
   }
   return { sent, refused, hold_seconds: at ? null : CHAT_HOLD_SECONDS, at: at?.toISOString() ?? null };
+}
+
+/**
+ * "Did it go?": for these emails (or every one sent or scheduled from Relay in the last day), each draft's state: sent
+ * (and when), waiting (and when it goes), or failed (and why, in plain words). wait: hold on until nothing sent in the
+ * last few minutes is still waiting, up to about two and a half minutes, so the chat can report once after "send".
+ */
+export async function sentStatus(owner: Owner, itemIds: string[] | null, wait: boolean) {
+  const read = () => queryPg<{ item_id: string; name: string | null; role: string; to: string[]; subject: string | null; mail_state: string;
+    sent_at: string | null; at: string | null; failure: { reason?: string; detail?: Record<string, unknown> } | null }>(
+    `select d.item_id, coalesce(i.counterpart_name, i.counterpart_email) as name, d.role, m.to_emails as to, m.subject, m.state as mail_state,
+            coalesce(m.sent_at, d.sent_at)::text as sent_at, m.personalization->'scheduled_send'->>'at' as at, m.personalization->'send_failure' as failure
+       from relay_draft d join mail_message m on m.id = d.mail_message_id join relay_item i on i.id = d.item_id
+      where i.owner_id = $1::uuid and (($2::text[] is not null and d.item_id = any($2))
+         or ($2::text[] is null and (m.personalization ? 'scheduled_send' or m.personalization ? 'send_failure' or coalesce(m.sent_at, d.sent_at) > now() - interval '1 day')))
+        and d.state <> 'skipped'
+      order by coalesce(m.sent_at, d.sent_at, m.updated_at) desc limit 40`, [owner.id, itemIds?.length ? itemIds : null]);
+  const until = Date.now() + (wait ? 150_000 : 0);
+  let rows = await read();
+  while (wait && Date.now() < until && rows.some((r) => r.mail_state === "draft" && r.at && Date.parse(r.at) < Date.now() + 5 * 60_000 && !r.failure)
+    || wait && Date.now() < until && rows.some((r) => r.mail_state === "sending")) {
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    rows = await read();
+  }
+  return rows.map((r) => ({
+    item_id: r.item_id, name: r.name, kind: r.role === "primary" ? "reply" : "goes with it", to: r.to, subject: r.subject,
+    status: r.mail_state === "accepted" ? "sent" : r.mail_state === "sending" ? "sending" : r.failure?.reason ? "failed" : r.at ? "waiting" : "not sent",
+    ...(r.mail_state === "accepted" ? { sent_at: r.sent_at } : {}), ...(r.at && r.mail_state === "draft" ? { goes_at: r.at } : {}),
+    ...(r.failure?.reason && r.mail_state === "draft" ? { why: sendProblemWords(r.failure.reason, r.failure.detail ?? {}) } : {}),
+  }));
 }
 
 /** "stop": cancels every send still held or scheduled on this email. */
@@ -259,6 +315,10 @@ export async function chatAct(tool: string, raw: unknown): Promise<unknown> {
       return send(owner, [need("item_id")], at, args.unless_reply === true, dryRun);
     }
     case "relay_stop": return stop(owner, need("item_id"));
+    case "relay_sent": {
+      const ids = Array.isArray(args.item_ids) ? args.item_ids.filter((v): v is string => typeof v === "string") : null;
+      return { emails: await sentStatus(owner, ids, args.wait === true) };
+    }
     case "relay_skip": return skip(owner, need("draft_id"));
     case "relay_done": return done(owner, need("item_id"));
     case "relay_snooze": return snooze(owner, need("item_id"), need("until"));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalProblems, MAX_CHAT_SEND, parseLondonTime, readToken, readTokenProblem, senderKeyOf, sendProblems } from "./relay-chat-act-core";
+import { approvalProblems, MAX_CHAT_SEND, parseLondonTime, readToken, readTokenProblem, senderKeyOf, sendProblemWords, sendProblems } from "./relay-chat-act-core";
 
 const same = (a: string, b: string) => a === b;
 
@@ -62,5 +62,14 @@ describe("who it's from", () => {
     expect(senderKeyOf("buy@rebattery.io")).toBe("buy");
     expect(senderKeyOf(" Alex ")).toBe("alex");
     expect(senderKeyOf("sales@")).toBeNull();
+  });
+});
+
+describe("send problems in plain words", () => {
+  it("says what happened to Lubomír's reply on 10 Dec, and what to do", () => {
+    expect(sendProblemWords("approval_identity_mismatch", { changed: ["display_name"] })).toBe(
+      "the sender's details changed since this was written (display name): switch it to its sender again with relay_from, or ask Ari");
+    expect(sendProblemWords("thread_has_reply")).toMatch(/they wrote again/);
+    expect(sendProblemWords("brand_new_rule")).toBe("the mail check refused it (brand new rule)");
   });
 });

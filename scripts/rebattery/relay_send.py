@@ -7,7 +7,8 @@ come (set by lib/relay.ts scheduleSend), through the same path. It claims a sche
 tried once; it refuses a draft edited after scheduling (the pinned version differs) or one more than MISSED_AFTER late.
 A schedule with `unless_reply` (a linked chase from Relay's chat, lib/relay-talk.ts) is cancelled instead if one of the
 people it names wrote on one of its threads after it was scheduled: "Not sent: they replied first".
-Prints one line per scheduled email that did not go, nothing otherwise.
+Prints one line per Relay email that did not go (whichever runner tried it, once each, by name and in plain words, for
+Alex's WhatsApp through the "Relay send later" job), nothing otherwise.
 The mail CLI owns the send and its safety gates (approval digest, reply check, suppression, idempotency claim)
 and records failures after its claim. This runner only adds what the CLI cannot: a refusal BEFORE the claim leaves
 the draft untouched, so the reason is stored in personalization.send_failure for Relay to show. The field is not
@@ -35,8 +36,9 @@ def note(conn, message_id: str, failure: dict | None) -> None:
         if failure is None:
             cur.execute("update mail_message set personalization = personalization - 'send_failure' where id = %s and state = 'draft'", (message_id,))
         else:
+            stamped = {**failure, "at": datetime.now(timezone.utc).isoformat()}
             cur.execute("""update mail_message set personalization = jsonb_set(coalesce(personalization, '{}'::jsonb), '{send_failure}', %s::jsonb, true)
-                where id = %s and state = 'draft'""", (json.dumps(failure), message_id))
+                where id = %s and state = 'draft'""", (json.dumps(stamped), message_id))
     conn.commit()
 
 
@@ -132,6 +134,37 @@ def unpin(conn, message_id: str) -> None:
     conn.commit()
 
 
+# What a failed send means for Alex, by the mail tool's or this runner's rule; lib/relay-chat-act-core.ts sendProblemWords
+# says the same in his chat.
+WORDS = {
+    "approval_identity_mismatch": "the sender's details changed since it was written",
+    "thread_has_reply": "they wrote again before it went", "they_replied": "they wrote again before it went",
+    "schedule_changed": "it was edited after you said send", "schedule_missed": "its send time passed while the sender was down",
+    "live_send_disabled": "sending is switched off on the server", "gmail_auth_unavailable": "Gmail's sign-in failed on the server",
+    "recipient_suppressed": "the recipient is on the do-not-email list", "recipient_opted_out": "the recipient opted out",
+    "send_timed_out": "Gmail didn't answer in time (check Sent before sending again)",
+}
+
+
+def announce_failures(conn) -> None:
+    """One line per Relay email that failed and hasn't been announced, then marks it announced. Covers sends tried by
+    any runner (the one the CRM starts after Undo, and this job), so no failure is silent."""
+    with conn.cursor() as cur:
+        cur.execute("""select m.id, coalesce(i.counterpart_name, i.counterpart_email), d.role, m.subject, m.personalization->'send_failure'->>'reason'
+                         from mail_message m join relay_draft d on d.mail_message_id = m.id join relay_item i on i.id = d.item_id
+                        where m.state = 'draft' and m.personalization ? 'send_failure' and d.state in ('draft', 'gmail')
+                          and not coalesce((m.personalization->'send_failure'->>'announced')::boolean, false)
+                        order by m.id limit 20""")
+        rows = cur.fetchall()
+        for message_id, name, role, subject, reason in rows:
+            what = "reply to" if role == "primary" else "email to"
+            print(f"Relay couldn't send your {what} {name or 'them'} (\"{(subject or '')[:60]}\"): {WORDS.get(reason or '', (reason or 'unknown').replace('_', ' '))}. "
+                  "Open your Relay chat to fix it, then say send.")
+            cur.execute("""update mail_message set personalization = jsonb_set(personalization, '{send_failure,announced}', 'true'::jsonb, true)
+                            where id = %s""", (message_id,))
+    conn.commit()
+
+
 def run_due(limit: int = 50) -> int:
     """Sends due scheduled drafts one at a time. Per-email failures are recorded on the draft and printed (no
     addresses); the exit code is non-zero only when the runner itself breaks."""
@@ -148,8 +181,7 @@ def run_due(limit: int = 50) -> int:
             else:
                 ok = main(row["id"], row["by"]) == 0
             unpin(conn, row["id"])
-            if not ok:
-                print("A scheduled Relay email did not send. Open Relay Review to see why.")
+        announce_failures(conn)
         return 0
     finally:
         conn.close()

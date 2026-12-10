@@ -7,6 +7,7 @@ import { addressesOf } from "./relay-people";
 import { listWaiting } from "./relay-rank";
 import type { RankBand } from "./relay-rank-core";
 import { draftRows } from "./relay-talk";
+import { sendProblemWords } from "./relay-chat-act-core";
 import { addressForms, cardSummary, clip, draftChecks, draftFlags, draftGaps, draftStatus } from "./relay-chat-core";
 
 /**
@@ -40,7 +41,7 @@ async function draftsFor(itemIds: string[]) {
   return all.flat().filter((d) => d.mail_message_id && d.state !== "skipped").map((d) => ({
     draft_id: d.id, item_id: d.item_id, kind: d.role === "primary" ? "reply" : "goes with it", title: d.title || null,
     from: d.from_email, to: d.to_emails, cc: d.cc_emails, subject: d.subject, version: d.updated_at,
-    to_kind: d.to_kind, send_mode: d.send_mode, send_at: d.send_at, included: d.included,
+    to_kind: d.to_kind, send_mode: d.send_mode, send_at: d.send_at, included: d.included, scheduled: d.scheduled, failure: d.failure,
     body: (d.body_text ?? "").slice(0, BODY_MAX),
   }));
 }
@@ -135,7 +136,11 @@ export async function chatInbox(ownerId: string, limit = 15) {
         // Three kinds of note on this exact version: wrong (the checker's, shown by the context, plus what code finds) blocks
         // an "ok"; needs_you are the gaps only Alex can fill; check are figures it couldn't trace and its doubts.
         checked: checks.has(d.draft_id), approved: approved.has(d.draft_id), files: files.get(d.draft_id) ?? [],
-        wrong: [...draftFlags(d.body, d.version, now, files.get(d.draft_id)?.length ?? 0), ...(c?.must_fix ?? [])],
+        // A send that didn't go says so on the card, in plain words (10 Dec 2026: two failed sends went unnoticed).
+        send: d.failure?.reason ? { status: "failed", why: sendProblemWords(d.failure.reason, (d.failure.detail ?? {}) as Record<string, unknown>) }
+          : d.scheduled?.at ? { status: "waiting", goes_at: d.scheduled.at } : null,
+        wrong: [...(d.failure?.reason ? [`send failed: ${sendProblemWords(d.failure.reason, (d.failure.detail ?? {}) as Record<string, unknown>)}`] : []),
+          ...draftFlags(d.body, d.version, now, files.get(d.draft_id)?.length ?? 0), ...(c?.must_fix ?? [])],
         needs_you: draftGaps(d.body).needsYou,
         check: [...draftChecks(d.body, now), ...(c?.to_verify ?? [])],
       };

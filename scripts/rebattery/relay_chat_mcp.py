@@ -70,10 +70,16 @@ ACT_TOOLS: list[dict[str, Any]] = [
     {"name": "relay_schedule", "description": "SENDS EMAIL LATER as Alex: the approved email at a time (2026-12-08 09:00, London), and with unless_reply only "
      "if they haven't written by then. Same checks as relay_send.",
      "inputSchema": _schema({"item_id": _ITEM, "at": _S, "unless_reply": {"type": "boolean"}, "dry_run": _DRY}, ["item_id", "at"]), "annotations": SENDS},
+    {"name": "relay_sent", "description": "Did it go? Each email's send state: sent (with the time), waiting (with when it goes), sending, or failed "
+     "(with why, in plain words). item_ids for particular emails, else everything sent or scheduled from Relay in the last day. wait true holds "
+     "until the sends of the last few minutes have gone or failed (up to about two and a half minutes): use it right after relay_send. Read only.",
+     "inputSchema": _schema({"item_ids": {"type": "array", "items": _S}, "wait": {"type": "boolean"}}), "annotations": READ},
     {"name": "relay_stop", "description": "Stops every send still waiting on an email (sent from the chat in the last two minutes, or scheduled).",
      "inputSchema": _schema({"item_id": _ITEM}, ["item_id"]), "annotations": SENDS},
 ]
 ACT_NAMES = {t["name"] for t in ACT_TOOLS}
+# relay_sent reads only, but it answers from the act endpoint, beside relay_send.
+ACT_ROUTE = ACT_NAMES | {"relay_sent"}
 
 TOOLS: list[dict[str, Any]] = [
     {"name": "relay_inbox", "description": "Alex's morning list from Relay, as cards: everyone waiting on a reply, most urgent first. The top ones "
@@ -122,7 +128,7 @@ class ChatServer(Server):
         if name not in {t["name"] for t in self.tools}:
             return {"content": [{"type": "text", "text": f"Unknown tool {name}."}], "isError": True}
         try:
-            kind = "act" if name in ACT_NAMES else "tools"
+            kind = "act" if name in ACT_ROUTE else "tools"
             status, answer = self.post(f"{self.crm_url}/api/relay/internal/chat/{kind}/{name}", {"args": args if isinstance(args, dict) else {}})
         except (OSError, ValueError) as error:
             return {"content": [{"type": "text", "text": f"Couldn't reach Relay: {str(error)[:200]}"}], "isError": True}

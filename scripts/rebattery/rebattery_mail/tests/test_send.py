@@ -319,6 +319,45 @@ def test_duplicate_draft_request_is_named_refusal(env):
             draft.insert(db,row)
 
 
+def test_a_newsletter_setting_on_the_sender_does_not_block_a_gmail_email(env):
+    # 3 Dec 2026: a Postmark broadcast stream was added to alex@; every Gmail draft written before then was refused.
+    row=one(env);approved(row['id'])
+    with connection() as db,db.cursor() as cur:
+        cur.execute("update mail_identity set postmark_stream='broadcast' where key='alex'")
+    try:
+        fake=Fake()
+        send.execute(NS(target=row['id'],apply=True),fake)
+        assert fake.calls
+    finally:
+        with connection() as db,db.cursor() as cur:
+            cur.execute("update mail_identity set postmark_stream=null where key='alex'")
+
+
+def test_check_says_ready_or_names_the_problem_without_sending(env):
+    row=one(env)
+    assert send.readiness(NS(target=row['id']))=={'target':row['id'],'ready':True,'problems':[]}
+    with connection() as db,db.cursor() as cur:
+        cur.execute("update mail_identity set display_name='Someone Else' where key='alex'")
+    try:
+        out=send.readiness(NS(target=row['id']))
+        assert not out['ready'] and out['problems'][0]['refused']=='approval_identity_mismatch' and out['problems'][0]['changed']==['display_name']
+        with connection() as db,db.cursor() as cur:
+            cur.execute("select state from mail_message where id=%s",(row['id'],))
+            assert cur.fetchone()[0]=='draft'  # nothing claimed
+    finally:
+        with connection() as db,db.cursor() as cur:
+            cur.execute("update mail_identity set display_name='Alex' where key='alex'")
+
+
+def test_sender_changes_compare_only_what_the_transport_shows():
+    snap={'address':'alex@rebattery.io','display_name':'Alex','reply_to':None,'gmail_account':'alex@rebattery.io','postmark_stream':None}
+    now={**snap,'postmark_stream':'broadcast'}
+    assert policy.sender_changes(snap,now,'gmail')==[]
+    assert policy.sender_changes(snap,now,'postmark-broadcast')==['postmark_stream']
+    assert policy.sender_changes(snap,{**snap,'display_name':'Alex P'},'gmail')==['display_name']
+    assert policy.sender_changes({'address':'alex@rebattery.io'},now,'gmail')==[]  # a narrower snapshot is held to what it has
+
+
 def test_identity_snapshot_change_blocks_before_submission(env):
     row=one(env);approved(row['id'])
     with connection() as db,db.cursor() as cur:

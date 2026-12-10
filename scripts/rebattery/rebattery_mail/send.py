@@ -157,8 +157,9 @@ def preflight(message, driver):
     with connection(read_only=True) as db:
         author,_ = policy.identity(db,message['identity_key'],message['purpose'],message['transport'])
     snapshot = message['personalization'].get('identity_snapshot')
-    if not snapshot or any(author.get(key) != value for key,value in snapshot.items()):
-        raise Refused('approval_identity_mismatch')
+    changed = policy.sender_changes(snapshot, author, message.get('transport'))
+    if not snapshot or changed:
+        raise Refused('approval_identity_mismatch', changed=changed or ['snapshot_missing'])
     # A per-message Reply-To (validated at draft time, part of the approved digest) overrides the identity default.
     if message['personalization'].get('reply_to'):
         author = {**author, 'reply_to': message['personalization']['reply_to']}
@@ -181,6 +182,41 @@ def preflight(message, driver):
         pause_for_reply(message)
         raise Refused('thread_has_reply')
     return author
+
+
+def readiness(args, driver=None):
+    """Would this one-to-one draft pass every send-time check now? Read-only: nothing is approved, claimed, sent, synced
+    or paused. The same checks as preflight (sender, content, signature, recipients and suppressions, a reply on the
+    thread), so Relay can ask at "ok" and at "send" instead of finding out two minutes later. --provider also proves the
+    Gmail credential and "Send mail as" (a quick read-only Gmail call)."""
+    problems = []
+    with connection(read_only=True) as db:
+        campaign, rows = load(db, args.target)
+        if campaign:
+            raise Refused('wrong_subject_type', 'Campaigns are checked by their own approval flow')
+        for message in rows:
+            if message['state'] not in CLAIMABLE:
+                problems.append({'message_id': message['id'], 'refused': 'not_a_draft', 'state': message['state']})
+                continue
+            try:
+                author, _ = policy.identity(db, message['identity_key'], message['purpose'], message['transport'])
+                snapshot = message['personalization'].get('identity_snapshot')
+                changed = policy.sender_changes(snapshot, author, message.get('transport'))
+                if not snapshot or changed:
+                    raise Refused('approval_identity_mismatch', changed=changed or ['snapshot_missing'])
+                if message['personalization'].get('reply_to'):
+                    author = {**author, 'reply_to': message['personalization']['reply_to']}
+                suppressions = (driver or resolve_driver(author, message['transport'])).preflight(author, message) if getattr(args, 'provider', False) else {}
+                policy.content(message)
+                policy.signature(author, message)
+                for email in [*message['to_emails'], *(message.get('cc_emails') or [])]:
+                    policy.recipient(db, email, message['personalization'].get('verification', {}), suppressions or {},
+                                     campaign=False, purpose=message.get('purpose'))
+                if policy.thread_reply(db, message):
+                    raise Refused('thread_has_reply')
+            except (Refused, ProviderError) as exc:
+                problems.append({'message_id': message['id'], **exc.payload()})
+    return {'target': args.target, 'ready': not problems, 'problems': problems}
 
 
 def mark_failure(message_id,state,event=None,detail=None,reason=None):
@@ -380,6 +416,10 @@ def register(subparsers):
     parser.add_argument('--expires-at')
     parser.add_argument('--apply',action='store_true')
     parser.set_defaults(handler=approve)
+    parser = subparsers.add_parser('check', help='Would this draft pass every send-time check now? Read-only.')
+    parser.add_argument('target')
+    parser.add_argument('--provider', action='store_true', help='also prove the Gmail credential and Send mail as (read-only)')
+    parser.set_defaults(handler=readiness)
     for name,handler in [('send',send_message),('launch',launch),('recover',recover)]:
         parser = subparsers.add_parser(name)
         parser.add_argument('target')

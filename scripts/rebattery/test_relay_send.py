@@ -57,3 +57,37 @@ def test_due_sends_a_chase_nobody_answered():
 def test_they_replied_wins_over_an_edit_after_scheduling():
     from datetime import datetime, timezone
     assert rs.decide(_row(replied=True, same_version=False), datetime(2026, 11, 9, 8, 1, tzinfo=timezone.utc))["reason"] == "they_replied_first"
+
+
+class _Cur:
+    def __init__(self, rows):
+        self.rows, self.updates = rows, []
+    def __enter__(self):
+        return self
+    def __exit__(self, *a):
+        return False
+    def execute(self, sql, params=None):
+        if sql.lstrip().startswith("update"):
+            self.updates.append(params)
+    def fetchall(self):
+        return self.rows
+
+
+class _Conn:
+    def __init__(self, rows):
+        self.c = _Cur(rows)
+    def cursor(self):
+        return self.c
+    def commit(self):
+        pass
+
+
+def test_every_failed_send_is_announced_once_by_name_and_reason(capsys):
+    conn = _Conn([("m1", "Lubomir Vojta", "primary", "Re: Adr transport to cze", "approval_identity_mismatch"),
+                  ("m2", "Gintas", "follow", "Re: Renault Zoe packs", "brand_new_rule")])
+    rs.announce_failures(conn)
+    out = capsys.readouterr().out.strip().split("\n")
+    assert out[0] == ('Relay couldn\'t send your reply to Lubomir Vojta ("Re: Adr transport to cze"): the sender\'s details changed since it was written. '
+                      "Open your Relay chat to fix it, then say send.")
+    assert "email to Gintas" in out[1] and "brand new rule" in out[1]
+    assert conn.c.updates == [("m1",), ("m2",)]  # marked announced, so the next minute stays quiet
