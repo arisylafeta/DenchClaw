@@ -34,7 +34,7 @@ describe("hermes bots", () => {
 	});
 
 	it("shares Sourcing Requests, Support and Recycling Requests like Enricho", () => {
-		for (const profile of ["sorcerer", "support", "recyclops"]) {
+		for (const profile of ["sorcerer", "support", "recyclops", "haulie"]) {
 			expect(botConfig(profile)).toMatchObject({ mode: "single", scope: "shared", freshChats: true });
 			expect(startsFreshChat(profile)).toBe(true);
 		}
