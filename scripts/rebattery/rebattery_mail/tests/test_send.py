@@ -349,6 +349,24 @@ def test_check_says_ready_or_names_the_problem_without_sending(env):
             cur.execute("update mail_identity set display_name='Alex' where key='alex'")
 
 
+def test_refresh_sender_accepts_a_changed_sender_and_needs_a_new_ok(env):
+    row=one(env)
+    with connection() as db,db.cursor() as cur:
+        cur.execute("update mail_identity set display_name='Alex Polglase' where key='alex'")
+    try:
+        assert not send.readiness(NS(target=row['id']))['ready']
+        before=row['updated_at'] if 'updated_at' in row else None
+        draft.edit(NS(target=row['id'],refresh_sender=True,purpose=None,subject=None,body=None,html=None,to=None,cc=None,bcc=None,identity=None,expect_identity=None))
+        assert send.readiness(NS(target=row['id']))['ready']
+        with connection() as db,db.cursor() as cur:
+            cur.execute("select personalization->'identity_snapshot'->>'display_name', updated_at from mail_message where id=%s",(row['id'],))
+            name,updated=cur.fetchone()
+        assert name=='Alex Polglase' and (before is None or updated>before)
+    finally:
+        with connection() as db,db.cursor() as cur:
+            cur.execute("update mail_identity set display_name='Alex' where key='alex'")
+
+
 def test_sender_changes_compare_only_what_the_transport_shows():
     snap={'address':'alex@rebattery.io','display_name':'Alex','reply_to':None,'gmail_account':'alex@rebattery.io','postmark_stream':None}
     now={**snap,'postmark_stream':'broadcast'}

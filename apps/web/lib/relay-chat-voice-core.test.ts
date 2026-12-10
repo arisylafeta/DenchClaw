@@ -47,5 +47,7 @@ describe("sign-off by sender", () => {
     expect(signOffFor("Hi Rob,\n\nThanks for this.\n\nThanks,\nAlex", "supply")).toBe("Hi Rob,\n\nThanks for this.\n\nThanks,\nThe ReBattery team");
     expect(signOffFor("Hi Rob,\n\nThanks.\n\nBest,\nThe ReBattery team", "alex")).toBe("Hi Rob,\n\nThanks.\n\nBest,\nAlex");
     expect(signOffFor("Hi Rob,\n\nThanks.\n\nBest,\nAlex", "alex")).toBe("Hi Rob,\n\nThanks.\n\nBest,\nAlex");
+    // Sender not known yet (a new supply@ reply): the team sign-off is left alone, never turned into "Alex".
+    expect(signOffFor("Hi Rob,\n\nThanks.\n\nBest,\nThe ReBattery team", null)).toBe("Hi Rob,\n\nThanks.\n\nBest,\nThe ReBattery team");
   });
 });

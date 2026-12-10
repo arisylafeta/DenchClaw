@@ -96,9 +96,12 @@ export function senderKeyOf(value: string): SenderKey | null {
 export function sendProblemWords(rule: string, detail: Record<string, unknown> = {}): string {
   const changed = Array.isArray(detail.changed) ? (detail.changed as string[]).map((k) => k.replace(/_/g, " ")).join(", ") : "";
   const words: Record<string, string> = {
-    approval_identity_mismatch: `the sender's details changed since this was written${changed ? ` (${changed})` : ""}: switch it to its sender again with relay_from, or ask Ari`,
-    thread_has_reply: "they wrote again before it went: read their new email, then approve it again",
-    they_replied: "they wrote again before it went: read their new email, then approve it again",
+    approval_identity_mismatch: `the sender's details changed since this was written${changed ? ` (${changed})` : ""}: say "refresh sender" to accept the sender as it is now, then ok again`,
+    thread_has_reply: "they wrote again after this was drafted, so this draft can't go as is: read their new email and send a fresh reply from Relay's page or Gmail",
+    they_replied: "they wrote again after this was drafted, so this draft can't go as is: read their new email and send a fresh reply from Relay's page or Gmail",
+    they_replied_first: "they replied first, so this follow-up wasn't needed: nothing to do",
+    preflight_error: "the mail check refused it just before sending",
+    send_timed_out: "Gmail didn't answer in time: check Gmail Sent before sending it again",
     schedule_changed: "it was edited after you said send: approve it again, then send",
     schedule_missed: "its send time passed while Relay's sender was down: say send again",
     schedule_invalid: "the send had no approver on record: approve it again, then send",

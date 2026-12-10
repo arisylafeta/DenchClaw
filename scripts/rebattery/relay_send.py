@@ -143,29 +143,46 @@ WORDS = {
     "live_send_disabled": "sending is switched off on the server", "gmail_auth_unavailable": "Gmail's sign-in failed on the server",
     "recipient_suppressed": "the recipient is on the do-not-email list", "recipient_opted_out": "the recipient opted out",
     "send_timed_out": "Gmail didn't answer in time (check Sent before sending again)",
+    "they_replied_first": "they replied first, so it wasn't needed",
 }
+# Not a failure: an "unless they reply" chase that stood down because they replied. Said once, as news.
+STOOD_DOWN = {"they_replied_first"}
+
+
+def failure_line(name: str | None, role: str, subject: str | None, state: str, reason: str | None, cause: str | None) -> str:
+    """One line for Alex about a Relay email that didn't go."""
+    what = f"{'reply to' if role == 'primary' else 'email to'} {name or 'them'} (\"{(subject or '')[:60]}\")"
+    if state == "unknown":
+        return f"Relay isn't sure your {what} went: Gmail didn't confirm. Check Gmail Sent before sending it again."
+    if reason in STOOD_DOWN:
+        return f"Relay didn't send your {what}: {WORDS[reason]}. Nothing to do."
+    rule = cause if reason == "preflight_error" and cause else reason
+    why = WORDS.get(rule or "", (rule or "Gmail refused it").replace("_", " "))
+    return f"Relay couldn't send your {what}: {why}. Open your Relay chat to fix it, then say send."
 
 
 def announce_failures(conn) -> None:
-    """One line per Relay email that failed and hasn't been announced, then marks it announced. Covers sends tried by
-    any runner (the one the CRM starts after Undo, and this job), so no failure is silent."""
+    """One line per Relay email that didn't go and hasn't been announced, then marks it announced: refused before
+    the mail tool's claim (state draft, send_failure) or after it (state failed or unknown, within two days). Only the
+    per-minute job calls this (--announce), because only its output reaches Alex."""
     with conn.cursor() as cur:
-        cur.execute("""select m.id, coalesce(i.counterpart_name, i.counterpart_email), d.role, m.subject, m.personalization->'send_failure'->>'reason'
+        cur.execute("""select m.id, coalesce(i.counterpart_name, i.counterpart_email), d.role, m.subject, m.state,
+                              m.personalization->'send_failure'->>'reason', m.personalization->'send_failure'->'detail'->>'cause'
                          from mail_message m join relay_draft d on d.mail_message_id = m.id join relay_item i on i.id = d.item_id
-                        where m.state = 'draft' and m.personalization ? 'send_failure' and d.state in ('draft', 'gmail')
+                        where d.state in ('draft', 'gmail')
+                          and ((m.state = 'draft' and m.personalization ? 'send_failure')
+                               or (m.state in ('failed', 'unknown') and m.updated_at > now() - interval '2 days'))
                           and not coalesce((m.personalization->'send_failure'->>'announced')::boolean, false)
                         order by m.id limit 20""")
-        rows = cur.fetchall()
-        for message_id, name, role, subject, reason in rows:
-            what = "reply to" if role == "primary" else "email to"
-            print(f"Relay couldn't send your {what} {name or 'them'} (\"{(subject or '')[:60]}\"): {WORDS.get(reason or '', (reason or 'unknown').replace('_', ' '))}. "
-                  "Open your Relay chat to fix it, then say send.")
-            cur.execute("""update mail_message set personalization = jsonb_set(personalization, '{send_failure,announced}', 'true'::jsonb, true)
+        for message_id, name, role, subject, state, reason, cause in cur.fetchall():
+            print(failure_line(name, role, subject, state, reason, cause))
+            cur.execute("""update mail_message set personalization = coalesce(personalization, '{}'::jsonb)
+                              || jsonb_build_object('send_failure', coalesce(personalization->'send_failure', '{}'::jsonb) || '{"announced": true}'::jsonb)
                             where id = %s""", (message_id,))
     conn.commit()
 
 
-def run_due(limit: int = 50) -> int:
+def run_due(limit: int = 50, announce: bool = False) -> int:
     """Sends due scheduled drafts one at a time. Per-email failures are recorded on the draft and printed (no
     addresses); the exit code is non-zero only when the runner itself breaks."""
     conn = psycopg2.connect(DSN)
@@ -181,7 +198,8 @@ def run_due(limit: int = 50) -> int:
             else:
                 ok = main(row["id"], row["by"]) == 0
             unpin(conn, row["id"])
-        announce_failures(conn)
+        if announce:
+            announce_failures(conn)
         return 0
     finally:
         conn.close()
@@ -189,5 +207,7 @@ def run_due(limit: int = 50) -> int:
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--due"]:
-        sys.exit(run_due())
+        # --announce: only the per-minute job (relay_scheduled_send.sh), whose output reaches Alex's WhatsApp. The
+        # runner the CRM starts after Undo prints to nowhere, so it must not mark failures as announced.
+        sys.exit(run_due(announce="--announce" in sys.argv[2:]))
     sys.exit(main(*(sys.argv[1:3] + ["", ""])[:2]))

@@ -261,6 +261,8 @@ def change_identity(db, row, key):
 def edit(args):
     """Change an unsent draft in place. Switching away from marketing drops the unsubscribe footer."""
     changes = {k: getattr(args, k) for k in ('purpose', 'subject', 'body', 'html', 'to', 'cc', 'bcc', 'identity') if getattr(args, k, None) is not None}
+    if getattr(args, 'refresh_sender', False):
+        changes['refresh_sender'] = True
     if not changes:
         raise UsageError('nothing_to_edit')
     if 'identity' in changes and ('body' in changes or 'html' in changes):
@@ -285,6 +287,13 @@ def edit(args):
                 raise Refused('draft_identity_changed', 'The sender changed while this edit was being made. Reload and try again.')
             if 'identity' in changes and changes['identity'] != row['identity_key']:
                 change_identity(db, row, changes['identity'])
+            elif changes.get('refresh_sender'):
+                # Alex accepts the sender as it is now (its name or reply-to changed since the draft was written): the
+                # snapshot the send is held to becomes today's, and the edit bumps the version, so it needs his ok again.
+                current, _ = policy.identity(db, row['identity_key'], row['purpose'], row['transport'])
+                personalization = dict(row['personalization'] or {})
+                personalization['identity_snapshot'] = {k: current.get(k) for k in _SNAPSHOT_KEYS}
+                row['personalization'] = personalization
             text, html = row['body_text'] or '', row['body_html'] or ''
             purpose = changes.get('purpose', row['purpose'])
             if purpose != row['purpose']:
@@ -361,6 +370,7 @@ def register(subparsers):
     parser.add_argument('--bcc', help='Replace the BCC list (comma-separated; empty clears it)')
     parser.add_argument('--identity', help='Send as another identity of the same Gmail mailbox; the signature follows the sender')
     parser.add_argument('--expect-identity', help='Refuse the edit unless the draft still has this identity')
+    parser.add_argument('--refresh-sender', action='store_true', help="Accept the sender's details as they are now (after its name or reply-to changed)")
     parser.set_defaults(handler=edit)
     parser = subparsers.add_parser('preview')
     parser.add_argument('target')

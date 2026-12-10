@@ -68,7 +68,8 @@ describe("who it's from", () => {
 describe("send problems in plain words", () => {
   it("says what happened to Lubomír's reply on 10 Dec, and what to do", () => {
     expect(sendProblemWords("approval_identity_mismatch", { changed: ["display_name"] })).toBe(
-      "the sender's details changed since this was written (display name): switch it to its sender again with relay_from, or ask Ari");
+      "the sender's details changed since this was written (display name): say \"refresh sender\" to accept the sender as it is now, then ok again");
+    expect(sendProblemWords("they_replied_first")).toMatch(/wasn't needed: nothing to do/);
     expect(sendProblemWords("thread_has_reply")).toMatch(/they wrote again/);
     expect(sendProblemWords("brand_new_rule")).toBe("the mail check refused it (brand new rule)");
   });

@@ -9,7 +9,7 @@ import { readTokenFor } from "./relay-read";
 import { draftFlags } from "./relay-chat-core";
 import { chatDeskWrite, startDesk, waitForDesk } from "./relay-desk";
 import { attachFile } from "./relay-files";
-import { attachStockList, changeSender, detachFile, suggestStockFilters } from "./relay";
+import { attachStockList, changeSender, detachFile, settleStuckSend, suggestStockFilters } from "./relay";
 import { SENDERS, type SenderKey } from "./relay-senders";
 import { parseFills, unfilledGaps } from "./relay-price-core";
 import { addTurn, cancelAll, draftRows, isSent, sendWithLinked, setLinked, type TalkRow } from "./relay-talk";
@@ -57,7 +57,7 @@ const MAIL_CLI = process.env.RELAY_MAIL_CLI || "/usr/local/bin/rebattery-mail";
  * The mail tool's own send-time checks, run now without sending (rebattery-mail check): sender, content, signature,
  * recipients, a reply on the thread. Plain-words problems, one per draft that would be refused; [] when all would go.
  */
-async function mailReady(rows: TalkRow[]): Promise<string[]> {
+async function mailReady(rows: TalkRow[], unchecked: string[] = []): Promise<string[]> {
   const problems: string[] = [];
   for (const r of rows) {
     if (!r.mail_message_id) continue;
@@ -66,7 +66,7 @@ async function mailReady(rows: TalkRow[]): Promise<string[]> {
         try { resolve(JSON.parse(stdout || "null")); } catch { resolve(null); }
       });
     });
-    if (!answer) continue; // the check itself couldn't run: the send keeps its own gate, so don't block on it
+    if (!answer) { unchecked.push(label(r)); continue; } // the check itself couldn't run: the send keeps its own gate, so say so, don't block
     const refused = typeof answer.refused === "string" ? [{ refused: answer.refused, ...answer }] : (answer.problems as Record<string, unknown>[] | undefined) ?? [];
     for (const p of refused) problems.push(`${label(r)}: ${sendProblemWords(String(p.refused), p)}.`);
   }
@@ -93,6 +93,13 @@ async function readiness(rows: TalkRow[]) {
 
 const summary = (r: TalkRow) => ({ draft_id: r.id, kind: r.role === "primary" ? "reply" : "goes with it", from: r.from_email, to: r.to_emails, subject: r.subject, version: r.updated_at });
 
+/** A send failure is about the draft as it was: once it changes (edit, new sender, refreshed sender), the note goes. */
+async function clearFailures(itemId: string): Promise<void> {
+  await queryPg(`update mail_message m set personalization = m.personalization - 'send_failure'
+                  from relay_draft d where d.mail_message_id = m.id and (d.item_id = $1 or d.linked_item_id = $1)
+                    and m.state = 'draft' and m.personalization ? 'send_failure'`, [itemId]);
+}
+
 /** Who a draft goes from now (its identity key). */
 async function senderOf(draftId: string): Promise<string | null> {
   const [row] = await queryPg<{ identity_key: string | null }>(
@@ -108,6 +115,7 @@ async function moveSender(owner: Owner, itemId: string, draftId: string, key: Se
   const address = SENDERS.find((s) => s.key === key)!.address;
   if (dryRun) return { draft_id: draftId, would_send_from: address, now_from: row.from_email, dry_run: true };
   await changeSender(draftId, owner.id, key, row.updated_at);
+  await clearFailures(itemId);
   await addTurn(itemId, owner.id, "relay", `${label(row)} now goes from ${address} (Alex's Claude chat).`, "all", null);
   return { draft_id: draftId, from: address };
 }
@@ -120,7 +128,8 @@ export async function approve(owner: Owner, itemId: string, anyway: string | nul
   const problems = approvalProblems(ready.map((d) => ({ label: d.label, wrong: d.wrong, gaps: d.gaps, hasRecipient: d.row.to_emails.length > 0 })), !!anyway);
   // The mail tool's own send-time checks, now: what would stop it at send is found at "ok" (10 Dec 2026: two replies
   // were refused two minutes after "send" for a sender setting, and nobody heard).
-  if (!problems.length) problems.push(...await mailReady(rows));
+  const unchecked: string[] = [];
+  if (!problems.length) problems.push(...await mailReady(rows, unchecked));
   if (problems.length) throw new RelayError(409, `Not approved. ${problems.join(" ")}`);
   if (!dryRun) {
     for (const d of ready) {
@@ -129,7 +138,8 @@ export async function approve(owner: Owner, itemId: string, anyway: string | nul
     }
     await addTurn(itemId, owner.id, "relay", `Approved in Alex's Claude chat${anyway ? ` (ok anyway: ${anyway})` : ""}: ${ready.map((d) => d.label.toLowerCase()).join(", ")}.`, "all", null);
   }
-  return { approved: ready.map((d) => summary(d.row)), dry_run: dryRun };
+  return { approved: ready.map((d) => summary(d.row)), dry_run: dryRun,
+    ...(unchecked.length ? { note: `Couldn't run the pre-send check for ${unchecked.join(", ")} just now; the send will still check it.` } : {}) };
 }
 
 /** Takes an approval back. */
@@ -202,7 +212,7 @@ export async function sentStatus(owner: Owner, itemIds: string[] | null, wait: b
          or ($2::text[] is null and (m.personalization ? 'scheduled_send' or m.personalization ? 'send_failure' or coalesce(m.sent_at, d.sent_at) > now() - interval '1 day')))
         and d.state <> 'skipped'
       order by coalesce(m.sent_at, d.sent_at, m.updated_at) desc limit 40`, [owner.id, itemIds?.length ? itemIds : null]);
-  const until = Date.now() + (wait ? 150_000 : 0);
+  const until = Date.now() + (wait ? 120_000 : 0); // inside the connector's timeout; the chat asks again if still waiting
   let rows = await read();
   while (wait && Date.now() < until && rows.some((r) => r.mail_state === "draft" && r.at && Date.parse(r.at) < Date.now() + 5 * 60_000 && !r.failure)
     || wait && Date.now() < until && rows.some((r) => r.mail_state === "sending")) {
@@ -211,8 +221,11 @@ export async function sentStatus(owner: Owner, itemIds: string[] | null, wait: b
   }
   return rows.map((r) => ({
     item_id: r.item_id, name: r.name, kind: r.role === "primary" ? "reply" : "goes with it", to: r.to, subject: r.subject,
-    status: r.mail_state === "accepted" ? "sent" : r.mail_state === "sending" ? "sending" : r.failure?.reason ? "failed" : r.at ? "waiting" : "not sent",
+    status: r.mail_state === "accepted" ? "sent" : r.mail_state === "sending" ? "sending" : r.mail_state === "unknown" ? "unknown"
+      : r.mail_state === "failed" || r.failure?.reason ? "failed" : r.at ? "waiting" : "not sent",
     ...(r.mail_state === "accepted" ? { sent_at: r.sent_at } : {}), ...(r.at && r.mail_state === "draft" ? { goes_at: r.at } : {}),
+    ...(r.mail_state === "unknown" ? { why: "Gmail didn't confirm whether it went: check Gmail Sent, or say \"check if it went\" (relay_settle)" } : {}),
+    ...(r.mail_state === "failed" ? { why: `${r.failure?.reason ? sendProblemWords(String((r.failure.detail as { cause?: string } | undefined)?.cause ?? r.failure.reason), r.failure.detail ?? {}) : "Gmail refused it"}; say "check if it went" (relay_settle) to put it back as a draft` } : {}),
     ...(r.failure?.reason && r.mail_state === "draft" ? { why: sendProblemWords(r.failure.reason, r.failure.detail ?? {}) } : {}),
   }));
 }
@@ -315,6 +328,35 @@ export async function chatAct(tool: string, raw: unknown): Promise<unknown> {
       return send(owner, [need("item_id")], at, args.unless_reply === true, dryRun);
     }
     case "relay_stop": return stop(owner, need("item_id"));
+    case "relay_refresh_sender": {
+      // "refresh sender": Alex accepts the sender's details as they are now; the version changes, so it needs his ok again.
+      const itemId = need("item_id");
+      const rows = await going(itemId, owner.id);
+      const targets = str("draft_id") ? rows.filter((r) => r.id === str("draft_id")) : rows;
+      if (!targets.length) throw new RelayError(409, "There's no draft on this email to refresh.");
+      if (dryRun) return { would_refresh: targets.map(summary), dry_run: true };
+      for (const r of targets) {
+        await new Promise<void>((resolve, reject) => execFile(MAIL_CLI, ["edit", "--refresh-sender", "--", r.mail_message_id!], { timeout: 60_000 },
+          (error) => (error ? reject(new RelayError(502, "Couldn't refresh the sender just now. Try again in a minute.")) : resolve())));
+      }
+      await clearFailures(itemId);
+      await addTurn(itemId, owner.id, "relay", "The sender's details were refreshed in Alex's Claude chat; it needs his ok again.", "all", null);
+      return { refreshed: targets.length, next: "ok again, then send" };
+    }
+    case "relay_settle": {
+      // "check if it went": a send that failed or is unknown after Gmail started is checked in Gmail Sent; it's marked
+      // sent if it went, or put back as a draft that can be sent again.
+      const itemId = need("item_id");
+      const [row] = await queryPg<{ id: string }>(
+        `select d.id from relay_draft d join mail_message m on m.id = d.mail_message_id join relay_item i on i.id = d.item_id
+          where (d.item_id = $1 or d.linked_item_id = $1) and i.owner_id = $2::uuid and m.state in ('failed', 'unknown', 'sending')
+          ${str("draft_id") ? "and d.id = $3" : ""} order by m.updated_at desc limit 1`, str("draft_id") ? [itemId, owner.id, str("draft_id")] : [itemId, owner.id]);
+      if (!row) throw new RelayError(409, "Nothing on this email is waiting to be checked.");
+      const out = await settleStuckSend(row.id, owner.id);
+      if (out.outcome === "released") await clearFailures(itemId);
+      return { ...out, meaning: out.outcome === "sent" ? "It did go: it's in Gmail Sent." : out.outcome === "released"
+        ? "It didn't go. It's a draft again: approve it and send." : `Gmail isn't sure yet: ask again in ${out.retry_after_seconds ?? 60} seconds.` };
+    }
     case "relay_sent": {
       const ids = Array.isArray(args.item_ids) ? args.item_ids.filter((v): v is string => typeof v === "string") : null;
       return { emails: await sentStatus(owner, ids, args.wait === true) };
@@ -341,7 +383,10 @@ export async function chatAct(tool: string, raw: unknown): Promise<unknown> {
       const said = await chatDeskWrite(itemId, "relay_write_reply", { body: need("body"), subject: str("subject") || undefined,
         reason: args.alex_words === true ? "Alex's words, in his Claude chat" : "Written in Alex's Claude chat" }, args.alex_words === true ? "alex" : "relay", dryRun,
         key ?? (primary ? await senderOf(primary.id) : null));
-      if (!dryRun) await addTurn(itemId, owner.id, "relay", args.alex_words === true ? "The reply now has Alex's own wording (from his Claude chat)." : "The reply was rewritten in Alex's Claude chat.", "all", null);
+      if (!dryRun) {
+        await clearFailures(itemId);
+        await addTurn(itemId, owner.id, "relay", args.alex_words === true ? "The reply now has Alex's own wording (from his Claude chat)." : "The reply was rewritten in Alex's Claude chat.", "all", null);
+      }
       const after = (await going(itemId, owner.id)).find((r) => r.role === "primary");
       const moved = key && after && (await senderOf(after.id)) !== key ? await moveSender(owner, itemId, after.id, key, dryRun) : null;
       return { result: said, ...(moved ? { from: moved } : {}) };
@@ -355,18 +400,27 @@ export async function chatAct(tool: string, raw: unknown): Promise<unknown> {
       const key = str("from") ? senderKeyOf(str("from")) : ((primary ? await senderOf(primary.id) : null) as SenderKey | null);
       if (str("from") && !key) throw new RelayError(400, `Relay sends from ${SENDERS.map((s) => s.address).join(", ")}.`);
       const to = need("to");
+      const [{ started }] = await queryPg<{ started: string }>("select now()::text as started");
       const said = await chatDeskWrite(itemId, "relay_add_email", {
         to, to_kind: str("to_kind") || "other", subject: need("subject"), body: need("body"), send_mode: str("send_mode") || "with_reply",
         send_at: str("send_at") || null, why: str("why") || "Written in Alex's Claude chat", on_thread: args.on_thread === true,
         ...(str("reply_on") ? { reply_on: str("reply_on") } : {}),
       }, args.alex_words === true ? "alex" : "relay", dryRun, key);
       if (dryRun || !key) return { result: said };
+      // The draft this call wrote: on this email, or on their own thread linked to it (reply_on), changed just now.
       const [made] = await queryPg<{ id: string }>(
         `select d.id from relay_draft d join mail_message m on m.id = d.mail_message_id
-          where d.item_id = $1 and d.role = 'follow' and d.state in ('draft', 'gmail') and lower($2) = any(select lower(a) from unnest(m.to_emails) a)
-          order by d.created_at desc limit 1`, [itemId, to]);
-      const moved = made && (await senderOf(made.id)) !== key ? await moveSender(owner, itemId, made.id, key, false) : null;
-      return { result: said, ...(moved ? { from: moved } : {}) };
+          where (d.item_id = $1 or d.linked_item_id = $1) and d.state in ('draft', 'gmail') and m.state = 'draft' and m.updated_at >= $3::timestamptz
+            and lower($2) = any(select lower(a) from unnest(m.to_emails) a)
+          order by m.updated_at desc limit 1`, [itemId, to, started]);
+      if (!made) return { result: said, note: `Couldn't find the new email to set its sender; check it goes from ${key}@ on its card (relay_from).` };
+      if ((await senderOf(made.id)) === key) return { result: said };
+      try {
+        return { result: said, from: await moveSender(owner, itemId, made.id, key, false) };
+      } catch (error) {
+        // The email is written; only its sender didn't change. Say so rather than fail, so the chat doesn't write it twice.
+        return { result: said, note: `The email is saved, but its sender couldn't be changed to ${key}@ (${error instanceof Error ? error.message : "error"}). Try relay_from on it.` };
+      }
     }
     case "relay_attach": {
       const draftId = need("draft_id");

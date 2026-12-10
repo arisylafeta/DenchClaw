@@ -19,3 +19,10 @@ def test_reports_only_when_something_would_fail():
                     [{"id": "m2", "name": "Ryan", "rules": ["thread_has_reply"]}], "a sender's settings changed")
     assert "1 approved or scheduled email(s) would not send now: Ryan (thread has reply)" in text
     assert "1 draft(s) from alex@ were written before its postmark stream changed" in text and "Lubomir Vojta" in text
+
+
+def test_first_run_is_named_as_such_and_transactional_mail_uses_its_stream():
+    assert h.due({}, "fp", NOON, False) == "first check"
+    author = {"postmark_stream": "broadcast", "transactional_postmark_stream": "outbound"}
+    assert h.as_sent(author, "postmark-transactional")["postmark_stream"] == "outbound"
+    assert h.as_sent(author, "gmail")["postmark_stream"] == "broadcast"

@@ -83,11 +83,30 @@ class _Conn:
 
 
 def test_every_failed_send_is_announced_once_by_name_and_reason(capsys):
-    conn = _Conn([("m1", "Lubomir Vojta", "primary", "Re: Adr transport to cze", "approval_identity_mismatch"),
-                  ("m2", "Gintas", "follow", "Re: Renault Zoe packs", "brand_new_rule")])
+    conn = _Conn([("m1", "Lubomir Vojta", "primary", "Re: Adr transport to cze", "draft", "approval_identity_mismatch", None),
+                  ("m2", "Gintas", "follow", "Re: Renault Zoe packs", "draft", "brand_new_rule", None)])
     rs.announce_failures(conn)
     out = capsys.readouterr().out.strip().split("\n")
     assert out[0] == ('Relay couldn\'t send your reply to Lubomir Vojta ("Re: Adr transport to cze"): the sender\'s details changed since it was written. '
                       "Open your Relay chat to fix it, then say send.")
     assert "email to Gintas" in out[1] and "brand new rule" in out[1]
     assert conn.c.updates == [("m1",), ("m2",)]  # marked announced, so the next minute stays quiet
+
+
+def test_late_failures_and_stand_downs_are_worded_for_what_they_are():
+    assert rs.failure_line("Ryan", "primary", "Re: Polarium", "unknown", None, None) == (
+        'Relay isn\'t sure your reply to Ryan ("Re: Polarium") went: Gmail didn\'t confirm. Check Gmail Sent before sending it again.')
+    assert rs.failure_line("Ryan", "primary", "Re: Polarium", "failed", None, None).endswith(": Gmail refused it. Open your Relay chat to fix it, then say send.")
+    assert "the recipient is on the do-not-email list" in rs.failure_line("Ryan", "primary", "x", "failed", "preflight_error", "recipient_suppressed")
+    assert rs.failure_line("Rick", "follow", "Chase", "draft", "they_replied_first", None).endswith("they replied first, so it wasn't needed. Nothing to do.")
+
+
+def test_only_the_per_minute_job_announces(monkeypatch):
+    calls = []
+    monkeypatch.setattr(rs, "announce_failures", lambda conn: calls.append(1))
+    monkeypatch.setattr(rs, "claim_next", lambda conn: None)
+    monkeypatch.setattr(rs.psycopg2, "connect", lambda dsn: type("C", (), {"close": lambda self: None})())
+    rs.run_due()
+    assert calls == []  # the runner the CRM starts after Undo
+    rs.run_due(announce=True)
+    assert calls == [1]

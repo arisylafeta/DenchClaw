@@ -53,6 +53,7 @@ export function plainEmail(body: string): string {
  * "Alex". A chat that slips (a team email signed "Alex") is put right.
  */
 export function signOffFor(body: string, identity: string | null | undefined): string {
+  if (!identity) return body; // who it goes from isn't known yet: leave the sign-off as written
   return swapSignOff(swapSignOff(body, false), isTeamSender(identity));
 }
 

@@ -70,6 +70,12 @@ ACT_TOOLS: list[dict[str, Any]] = [
     {"name": "relay_schedule", "description": "SENDS EMAIL LATER as Alex: the approved email at a time (2026-12-08 09:00, London), and with unless_reply only "
      "if they haven't written by then. Same checks as relay_send.",
      "inputSchema": _schema({"item_id": _ITEM, "at": _S, "unless_reply": {"type": "boolean"}, "dry_run": _DRY}, ["item_id", "at"]), "annotations": SENDS},
+    {"name": "relay_refresh_sender", "description": "\"refresh sender\": when a send was refused because the sender's details changed since the draft "
+     "was written (its name or reply-to), accept the sender as it is now. The approval drops: show the card and ask for ok again. Nothing is sent.",
+     "inputSchema": _schema({"item_id": _ITEM, "draft_id": _S, "dry_run": _DRY}, ["item_id"]), "annotations": CHANGE},
+    {"name": "relay_settle", "description": "\"check if it went\": for an email whose send failed or is unknown after Gmail started, checks Gmail Sent. "
+     "Says it went (marked sent), or puts it back as a draft to approve and send again, or asks to wait. Never sends.",
+     "inputSchema": _schema({"item_id": _ITEM, "draft_id": _S}, ["item_id"]), "annotations": CHANGE},
     {"name": "relay_sent", "description": "Did it go? Each email's send state: sent (with the time), waiting (with when it goes), sending, or failed "
      "(with why, in plain words). item_ids for particular emails, else everything sent or scheduled from Relay in the last day. wait true holds "
      "until the sends of the last few minutes have gone or failed (up to about two and a half minutes): use it right after relay_send. Read only.",
