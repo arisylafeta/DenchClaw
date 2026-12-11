@@ -109,6 +109,13 @@ describe("placeSteer", () => {
     expect(state.messages.filter(message => message.role === 'user')).toHaveLength(1)
     expect(state.clientToMessage).toEqual({ s: '10' })
   })
+  it("matches a steer whose durable row carries the CRM sender label", () => {
+    let state = submitOptimistic(initial(), { clientId: 's', text: 'change course' })
+    const wrapped = '[OUT-OF-BAND USER MESSAGE — a direct message from the user]\n[User: Ari <ari@rebattery.io>] change course\n[/OUT-OF-BAND USER MESSAGE]'
+    state = applySnapshot(state, snapshot({ messages: [{ id: '10', role: 'user', text: wrapped }] }), 0, ctx)
+    expect(state.messages.filter(message => message.role === 'user')).toHaveLength(1)
+    expect(state.clientToMessage).toEqual({ s: '10' })
+  })
   it("keeps the live assistant message pending so id-less tool completions still find their tool", () => {
     const state = placeSteer(submitOptimistic({ ...initial(), busy: true, streamId: 'a1', messages: [{ id: 'a1', role: 'assistant', segments: [], pending: true, startedAt: 0 }] } as never, { clientId: 's', text: 'x' }), 's')
     expect(state.messages[0].pending).toBe(true)

@@ -16,7 +16,9 @@ const FALLBACK: Record<NoticeKind, string> = {
 /** Hermes wraps a mid-turn steer in an out-of-band marker; only the user's words matter. */
 const OOB_OPEN = /^\s*\[OUT-OF-BAND USER MESSAGE[^\]\n]*\]\s*/
 const OOB_CLOSE = /\s*\[\/OUT-OF-BAND USER MESSAGE\]\s*$/
-export const stripSteerEnvelope = (text: string): string => text.replace(OOB_OPEN, '').replace(OOB_CLOSE, '').trim()
+/** The CRM labels the sender (`[User: Name <email>]`) inside the steer; it is not the user's words. */
+const SENDER_LABEL = /^\[User: [^\n\]]*\]\s*/
+export const stripSteerEnvelope = (text: string): string => text.replace(OOB_OPEN, '').replace(OOB_CLOSE, '').trim().replace(SENDER_LABEL, '')
 /** The user's own words in a steer row: envelope and appended process results removed. */
 export const steerOwnText = (text: string): string => { if (!OOB_OPEN.test(text)) return text; const body = stripSteerEnvelope(text); const tail = PROCESS_TAIL.exec(`\n${body}`); return tail ? body.slice(0, Math.max(0, tail.index - 1)).trim() : body }
 /** A steer can arrive carrying finished background-process results; those are not the user's words. */
