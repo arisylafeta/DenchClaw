@@ -69,6 +69,18 @@ describe('native controller', () => {
     expect(result.current.state.busy).toBe(false)
   })
   const called = (suffix: string) => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith(suffix))
+  it('does not keep a failed prompt in the transcript after the next snapshot', async () => {
+    vi.mocked(fetch).mockImplementation(async url => String(url).endsWith('/prompt') ? Response.json({ error: 'prompt_failed' }, { status: 502 }) : Response.json({}))
+    const { result } = renderHook(() => useNativeHermesChat({ conversationKey: 'first', enabled: true }))
+    FakeSource.instance.emit('snapshot', snapshot('first', 'history'))
+    await act(() => result.current.send({ text: 'never accepted' }))
+    expect(result.current.state.optimistic).toEqual([])
+    FakeSource.instance.emit('snapshot', { ...snapshot('first', 'history'), seq: 1, messages: [
+      { id: 'first-row', role: 'assistant', text: 'history' },
+      { id: 'next-row', role: 'assistant', text: 'still working' },
+    ] })
+    expect(result.current.state.messages.map(message => message.id)).toEqual(['first-row', 'next-row'])
+  })
   const pending = [{ id: 'req', method: 'approval', params: { command: 'rm' } }]
   it('purges transcript, history, requests and permissions on access-revoked, then ignores every later frame', async () => {
     const onRevoked = vi.fn()
