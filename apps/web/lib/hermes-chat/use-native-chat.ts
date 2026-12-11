@@ -209,7 +209,7 @@ export function useNativeHermesChat({ conversationKey, enabled, onRevoked }: Nat
     const submittedAt = Date.now()
     const loadToken = current.current.loadToken
     if (prompt.html) optimisticHtml.current.set(clientMessageId, prompt.html)
-    update(previous => submitOptimistic(wasBusy ? previous : { ...previous, interrupted: false, optimisticSentAt: submittedAt, streamId: null, heartbeatSettledStreamId: null, sawAssistantPayload: false, interimBoundaryPending: false }, { clientId: clientMessageId, text: prompt.text }))
+    update(previous => submitOptimistic(wasBusy ? previous : { ...previous, interrupted: false, optimisticSentAt: submittedAt, streamId: null, heartbeatSettledStreamId: null, sawAssistantPayload: false, interimBoundaryPending: false }, { clientId: clientMessageId, text: prompt.text, submittedAt }))
     try {
       const result = await post('prompt', { ...prompt, clientMessageId })
       if (!live()) return
@@ -244,6 +244,7 @@ export function useNativeHermesChat({ conversationKey, enabled, onRevoked }: Nat
           && previous.optimisticSentAt === submittedAt && previous.loadToken === loadToken
           && previous.optimistic.at(-1)?.clientId === clientMessageId
         return { ...previous, ...(ownsTurn ? { busy: false, awaitingResponse: false } : {}),
+          optimistic: previous.optimistic.filter(item => item.clientId !== clientMessageId),
           messages: previous.messages.map(message => message.id === clientMessageId ? { ...message, pending: false, steerPending: false, ...(message.source === 'queued' ? { source: 'optimistic' as const } : {}) } : message) }
       })
     }
@@ -367,8 +368,8 @@ export function useNativeHermesChat({ conversationKey, enabled, onRevoked }: Nat
         if (!live()) return
         const removed = new Set(queued.current)
         queued.current.clear()
-        update(previous => ({ ...previous,
-          optimistic: previous.optimistic.filter(submission => !removed.has(submission.clientId)),
+        // Anything still waiting was never persisted, and the turn it belonged to is over.
+        update(previous => ({ ...previous, optimistic: [],
           messages: previous.messages.filter(message => !removed.has(message.id) && message.source !== 'queued') }))
       } catch { /* surfaced */ }
     },

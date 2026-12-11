@@ -23,6 +23,42 @@ export const stripSteerEnvelope = (text: string): string => text.replace(OOB_OPE
 export const steerOwnText = (text: string): string => { if (!OOB_OPEN.test(text)) return text; const body = stripSteerEnvelope(text); const tail = PROCESS_TAIL.exec(`\n${body}`); return tail ? body.slice(0, Math.max(0, tail.index - 1)).trim() : body }
 /** A steer can arrive carrying finished background-process results; those are not the user's words. */
 export const PROCESS_TAIL = /\n+(?:\[?IMPORTANT: (\d+) background processes? completed\.[^\n]*Treat these results as one batch|\[IMPORTANT: Background process \S+ )/
+/** Hermes appends image staging lines to the persisted prompt; the CRM never sent them. */
+const STAGED_IMAGES = [
+  /^[ \t]*@image:\S+[ \t]*$/gm,
+  /^[ \t]*\[User attached image:[^\]]*\][ \t]*$/gm,
+  /^[ \t]*\[(?:screenshot|image|photo)\][ \t]*$/gm,
+]
+/** The CRM prefixes a prompt with its sender label; Hermes writes the same label inside a steer. */
+const SENDER_LINE = /^\[User: [^\n\]]*\]\s*/
+/** Agent-only blocks buildAgentMessage prepends; an older server may leave them in the stored row. */
+function stripAgentHead(text: string): string {
+  const sender = SENDER_LINE.exec(text)
+  if (sender) { return text.slice(sender[0].length) }
+  const context = /^\[Context: workspace (?:file|directory) '[^'\n]*'\]\s*/.exec(text)
+  if (context) { return text.slice(context[0].length) }
+  const table = /^\[Selected table (?:rows|cells): [^\n]*\]\s*/.exec(text)
+  if (!table) { return text }
+  const lines = text.slice(table[0].length).split('\n')
+  let index = /^\d+ rows?(?: x \d+ columns?)? selected\.$/.test(lines[0] ?? '') ? 1 : 0
+  if (lines[index]?.startsWith('Columns: ')) { index++ }
+  while (/^- row \d+ \(/.test(lines[index] ?? '') || /^- \.\.\.\d+ more selected /.test(lines[index] ?? '')) { index++ }
+  return lines.slice(index).join('\n')
+}
+/**
+ * One key for both sides of a prompt match: the words the CRM sent and whatever Hermes,
+ * the gateway or an older server persisted around them. Whitespace-only differences vanish.
+ */
+export function promptKey(text: string): string {
+  let value = OOB_OPEN.test(text) ? steerOwnText(text) : text
+  for (let pass = 0; pass < 4; pass++) {
+    const before = value
+    value = stripAgentHead(value)
+    if (value === before) { break }
+  }
+  for (const staged of STAGED_IMAGES) { value = value.replace(staged, '') }
+  return value.replace(/\s+/g, ' ').trim()
+}
 /** First line of an /invite handoff, written by inviteHandoff in hermes-native.ts. */
 export const INVITE_HEAD = /^\[ROOM INVITE host=(\S+) session=(\S+) invitee=(\S+)\]\n/
 /** Dispatcher wake-up for mail on a thread an agent owns (scripts/mail_dispatch): `[mail] A new email on a thread you own: "Subject" from a@b.c.` */
