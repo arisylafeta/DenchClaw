@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { noticeForRow } from "@/lib/hermes-chat/notice";
+import { noticeForRow, promptKey } from "@/lib/hermes-chat/notice";
 
 const envelope = "[ASYNC DELEGATION BATCH COMPLETE — deleg_1f478446]\nA background fan-out unit...\n\n--- ✓ TASK 1/1: Implement the buyer-context UI (status=completed, api_calls=47, 581.64s) ---\nDone.";
 describe("noticeForRow", () => {
@@ -77,5 +77,20 @@ describe("noticeForRow", () => {
     for (const [text, kind, line] of cases) expect(noticeForRow({ role: "user", text })).toMatchObject({ kind, text: line });
     expect(noticeForRow({ role: "user", text: "see [System note: x] and [CONTEXT COMPACTION" })).toBeNull();
     expect(noticeForRow({ role: "user", text: "[Context: workspace file 'a']\n\nhello" })).toBeNull();
+  });
+});
+
+describe("promptKey", () => {
+  it("removes the exact sender block and agent context the CRM injects", () => {
+    expect(promptKey("[User: Ari <ari@rebattery.io>]\n\nthe real words")).toBe("the real words");
+    expect(promptKey("[User: Ari <ari@rebattery.io>]\n\n[Context: workspace file '/root/x.md']\n\nthe real words")).toBe("the real words");
+  });
+  it("leaves user text that merely looks like metadata alone", () => {
+    expect(promptKey("[User: Ari <ari@rebattery.io>]\nwhat does this label do?")).toBe("[User: Ari <ari@rebattery.io>] what does this label do?");
+    expect(promptKey("why does my message show [screenshot] in the middle?")).toBe("why does my message show [screenshot] in the middle?");
+  });
+  it("drops image staging lines only at the end, where Hermes appends them", () => {
+    expect(promptKey("look at this\n@image:/root/x.png\n[screenshot]")).toBe("look at this");
+    expect(promptKey("keep @image:/root/x.png inline")).toBe("keep @image:/root/x.png inline");
   });
 });

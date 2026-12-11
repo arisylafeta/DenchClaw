@@ -81,6 +81,22 @@ describe('native controller', () => {
     ] })
     expect(result.current.state.messages.map(message => message.id)).toEqual(['first-row', 'next-row'])
   })
+  it('expires an unclaimed settled prompt with no further snapshot', async () => {
+    vi.useFakeTimers()
+    try {
+      const { result } = renderHook(() => useNativeHermesChat({ conversationKey: 'first', enabled: true }))
+      FakeSource.instance.emit('snapshot', snapshot('first', 'history'))
+      await act(async () => { await result.current.send({ text: 'ghost prompt' }) })
+      expect(result.current.state.optimistic).toHaveLength(1)
+      // Idle snapshot that never contains the prompt: the grace period starts now.
+      FakeSource.instance.emit('snapshot', { ...snapshot('first', 'history'), seq: 1 })
+      expect(result.current.state.optimistic[0].idleSince).toBe(Date.now())
+      act(() => { vi.advanceTimersByTime(66_000) })
+      expect(result.current.state.optimistic).toEqual([])
+      expect(result.current.state.messages.some(message => message.id === 'first-row')).toBe(true)
+      expect(result.current.state.messages).toHaveLength(1)
+    } finally { vi.useRealTimers() }
+  })
   const pending = [{ id: 'req', method: 'approval', params: { command: 'rm' } }]
   it('purges transcript, history, requests and permissions on access-revoked, then ignores every later frame', async () => {
     const onRevoked = vi.fn()
