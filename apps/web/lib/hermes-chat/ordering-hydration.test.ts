@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyLive, applySnapshot, expireSubmissions, initialReconcileState, markSteerPending, settleSubmission, submitOptimistic } from './reconcile'
+import { applyLive, applySnapshot, expireSubmissions, initialReconcileState, markSteerPending, placeSteer, settleSubmission, submitOptimistic } from './reconcile'
 import { messageText } from './reducer'
 import type { GatewayChatSnapshot } from './snapshot'
 
@@ -84,7 +84,9 @@ describe('what may end a submission', () => {
   })
 
   it('prunes a settled steer whose interrupted turn never stored it', () => {
-    let state = applySnapshot(initial(), snapshot({ running: true, inflight: { user: 'start', assistant: '', streaming: true } }), 0, ctx)
+    let state = applySnapshot(initial(), snapshot({ running: true, inflight: { user: 'start', assistant: '', streaming: true }, messages: [
+      { id: '1', role: 'user', text: 'start', pending: 'inflight', timestamp: 100 },
+    ] }), 0, ctx)
     state = sent(state, 's', 'have a subagent do this man')
     state = markSteerPending(state, 's')
     state = applyLive(state, [{ type: 'client.interrupt', seq: 11 }], ctx)
@@ -189,5 +191,65 @@ describe('what may end a submission', () => {
     state = applySnapshot(state, snapshot({ seq: 12, running: true, inflight: { user: 'other', assistant: '', streaming: true }, messages: history }), 0, ctx)
     expect(state.optimistic[0].idleSince).toBeNull()
     expect(expireSubmissions(state, clock.now + 120_000).optimistic).toHaveLength(1)
+  })
+})
+
+describe('review follow-ups', () => {
+  it('never moves on because older paged history arrives', () => {
+    let state = applySnapshot(initial(), snapshot({ messages: history }), 0, ctx)
+    state = sent(state, 'a', 'pending prompt')
+    // A page of older rows slides in ahead of the anchor.
+    state = applySnapshot(state, snapshot({ seq: 11, olderCursor: '900', messages: [
+      { id: '0', role: 'user', text: 'even older task', timestamp: 50 },
+      ...history,
+    ] }), 0, ctx)
+    expect(state.optimistic.map(item => item.clientId)).toEqual(['a'])
+    expect(userTexts(state)).toEqual(['even older task', 'old task', 'pending prompt'])
+  })
+
+  it('keeps two pending sends in submission order under one anchor', () => {
+    let state = applySnapshot(initial(), snapshot({ messages: history }), 0, ctx)
+    state = submitOptimistic(state, { clientId: 'a', text: 'first' })
+    state = submitOptimistic(state, { clientId: 'b', text: 'second' })
+    state = applySnapshot(state, snapshot({ seq: 11, running: true, messages: [...history,
+      { id: '3', role: 'assistant', text: 'working', timestamp: 300 },
+    ] }), 0, ctx)
+    expect(state.messages.map(message => message.id)).toEqual(['1', '2', 'a', 'b', '3'])
+  })
+
+  it('keeps an accepted steer after the reply once the turn completes without its row', () => {
+    let state = applySnapshot(initial(), snapshot({ running: true, inflight: { user: 'start', assistant: '', streaming: true }, messages: [
+      { id: '1', role: 'user', text: 'start', pending: 'inflight', timestamp: 100 },
+    ] }), 0, ctx)
+    state = applyLive(state, [{ type: 'message.delta', seq: 11, payload: { text: 'done' } }], ctx)
+    state = submitOptimistic(state, { clientId: 's', text: 'change course' })
+    state = placeSteer(state, 's')
+    expect(state.messages.map(message => message.id)).toEqual(['1', 'k:inflight:assistant', 's'])
+    state = applyLive(state, [{ type: 'message.complete', seq: 12, payload: { status: 'complete', text: 'done', persisted_turn: { complete: true, final_assistant_row_id: 2, row_ids: [2], user_row_id: 1 } } }], ctx)
+    expect(state.messages.some(message => message.rowId === 2)).toBe(true)
+    state = applySnapshot(state, snapshot({ seq: 12, messages: [
+      { id: '1', role: 'user', text: 'start', timestamp: 100 },
+      { id: '2', role: 'assistant', text: 'done', timestamp: 200 },
+    ] }), 0, ctx)
+    expect(state.messages.map(message => message.id)).toEqual(['1', '2', 's'])
+  })
+
+  it('cancels the idle clock when the turn resumes', () => {
+    let state = applySnapshot(initial(), snapshot({ messages: history }), 0, ctx)
+    state = sent(state, 'a', 'ghost prompt')
+    state = applySnapshot(state, snapshot({ seq: 11, messages: history }), 0, ctx)
+    expect(state.optimistic[0].idleSince).toBe(clock.now)
+    state = applyLive(state, [{ type: 'message.start', seq: 12 }], ctx)
+    expect(state.optimistic[0].idleSince).toBeNull()
+    expect(expireSubmissions(state, clock.now + 600_000).optimistic).toHaveLength(1)
+  })
+
+  it('does not expire a prompt that a queue row still covers', () => {
+    let state = applySnapshot(initial(), snapshot({ messages: history }), 0, ctx)
+    state = sent(state, 'a', 'held prompt')
+    state = applySnapshot(state, snapshot({ seq: 11, messages: history }), 0, ctx)
+    // The POST answered queued, so the same bubble now waits in the queue.
+    state = { ...state, messages: state.messages.map(message => message.id === 'a' ? { ...message, source: 'queued' as const } : message) }
+    expect(expireSubmissions(state, clock.now + 600_000).optimistic).toHaveLength(1)
   })
 })
