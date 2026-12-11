@@ -113,6 +113,14 @@ export function withSender(message: string, sender?: { displayName: string; emai
 	return label ? `[User: ${label}]\n\n${message}` : message;
 }
 
+/** Read back the label written by withSender, for rendering who sent a stored prompt. */
+export function parseSender(text: string): { displayName: string; email: string } | null {
+	const match = /^\[User: ([^\n\]]*)\]\n\n/.exec(text);
+	if (!match) {return null;}
+	const labelled = /^(.*?)\s*<([^<>]*)>$/.exec(match[1].trim());
+	return labelled ? { displayName: labelled[1].trim(), email: labelled[2].trim() } : { displayName: match[1].trim(), email: "" };
+}
+
 /** Undo only the agent-only blocks emitted by buildAgentMessage; preserve attachment cards. */
 export function stripAgentMessageContext(text: string, workspacePrefix?: string | null): string {
 	let remaining = (workspacePrefix ? relativizeAttachedFiles(text, workspacePrefix) : text).replace(SENDER_BLOCK, "");

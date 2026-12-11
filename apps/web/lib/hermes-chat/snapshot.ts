@@ -15,6 +15,8 @@ export interface SnapshotRow {
   id: string; role: string; text?: string; content?: string
   parts?: Record<string, unknown>[]; profile?: string; name?: string
   pending?: 'inflight' | 'queued'; clientMessageId?: string
+  /** Who wrote a user prompt, when the stored prompt was labelled. */
+  sender?: { name: string; email?: string }
 }
 export interface SnapshotInflight {
   assistant: string; streaming: boolean; user: string; error?: string; status?: string
@@ -88,6 +90,7 @@ function rowMessage(row: SnapshotRow): SourcedMessage | null {
   const notice = noticeForRow({ role: row.role, displayKind: row.displayKind, displayMetadata: row.displayMetadata, text: row.text || row.content })
   return { id: row.id, ...(notice ? { notice } : {}), role: row.role, source: row.pending === 'queued' ? 'queued' : 'durable', segments, startedAt: at, completedAt: at,
     clientIds: row.clientMessageId ? [row.clientMessageId] : undefined,
+    ...(row.role === 'user' && row.sender ? { sender: row.sender } : {}),
     pending: Boolean(row.pending), status: 'complete', ...(Number.isSafeInteger(rowId) && rowId > 0 ? { rowId } : {}) }
 }
 function prompt(id: string, text: string, source: 'live' | 'queued'): SourcedMessage {

@@ -4,7 +4,7 @@ import { GOAL_ACTIONS, goalFromControl, type GoalSnapshot } from "../hermes-chat
 import { persistedSessionGoal } from "../hermes-session-goal";
 import { extname } from "node:path";
 import { z } from "zod";
-import { buildAgentMessage, stripAgentMessageContext, withSender, type WorkspaceContext } from "../agent-message";
+import { buildAgentMessage, parseSender, stripAgentMessageContext, withSender, type WorkspaceContext } from "../agent-message";
 import { hydrateMessageImageAttachments, buildChatImageHydrationErrorMessage } from "../chat-image-attachments";
 import { conversationKey, type HermesConversation, type HermesMessage } from "../hermes-conversations";
 import { assertProfile, hermesProfiles, inviteToConversation, nativeFetch, readConversation, soloConversation } from "../hermes-native";
@@ -13,6 +13,12 @@ import { lookupMessageHtml, saveMessageHtml, type MessageHtmlRecord } from "./me
 import type { SessionResumeResult, SessionUsageResult } from "../../vendor/hermes-gateway/gateway-events";
 import { JsonRpcGatewayError } from "../../vendor/hermes-gateway/json-rpc-channel";
 import { resolveAgentWorkspacePrefix } from "../workspace";
+
+/** The stored prompt carries the sender label; surface it before stripping so the UI can show who wrote it. */
+function senderOf(row: { text?: string; content?: string }) {
+  const sender = parseSender(row.text ?? row.content ?? "");
+  return sender ? { sender: { name: sender.displayName, email: sender.email } } : {};
+}
 
 export class ChatServiceError extends Error {
   constructor(public readonly status: number, message: string) { super(message); }
@@ -213,7 +219,7 @@ export class HermesChatService {
     const inflight = resume?.inflight ? { ...resume.inflight, user: stripAgentMessageContext(resume.inflight.user ?? "", agentWorkspace) } : resume?.inflight;
     const queued = resume?.queued ? { ...resume.queued, user: stripAgentMessageContext(resume.queued.user, agentWorkspace) } : resume?.queued;
     const messages: GatewayChatSnapshot["messages"] = history.messages.map(row => row.role === "user" ? {
-      ...row, text: stripAgentMessageContext(row.text, agentWorkspace),
+      ...row, ...senderOf(row), text: stripAgentMessageContext(row.text, agentWorkspace),
       ...(row.content ? { content: stripAgentMessageContext(row.content, agentWorkspace) } : {}),
       ...(row.parts ? { parts: row.parts.map(part => part.type === "text" && typeof part.text === "string" ? { ...part, text: stripAgentMessageContext(part.text, agentWorkspace) } : part) } : {}),
     } : row);

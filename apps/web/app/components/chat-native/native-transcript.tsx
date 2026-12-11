@@ -10,6 +10,7 @@ import { displayTurns, WorkBlock } from "./work-block";
 import { transcriptBlocks } from "./transcript-blocks";
 import { NoticeLine } from "./notice-line";
 import { CopyTurnButton } from "./copy-turn-button";
+import { SenderAvatar, type ChatSender } from "./sender-avatar";
 import { AttachmentChips } from "./attachment-chips";
 import { parseUserAttachments } from "./attachments";
 import { hasArtifactBlocks, splitArtifactBlocks } from "@/lib/mail-artifacts";
@@ -67,8 +68,8 @@ const sameTurn = (a: NativeTranscriptProps["state"]["messages"][number], b: Nati
   const { segments: as, ...ar } = a, { segments: bs, ...br } = b;
   return shallowEqual(ar, br) && as.length === bs.length && as.every((segment, index) => segment === bs[index] || shallowEqual(segment, bs[index]));
 };
-const TurnArticle = memo(function TurnArticle({ message, live, userHtml, renderMarkdown, onOpenArtifact, onSendPrompt, onRetry }: {
-  message: NativeTranscriptProps["state"]["messages"][number]; live: boolean; userHtml?: string; renderMarkdown?: (text: string) => ReactNode;
+const TurnArticle = memo(function TurnArticle({ message, live, sender, userHtml, renderMarkdown, onOpenArtifact, onSendPrompt, onRetry }: {
+  message: NativeTranscriptProps["state"]["messages"][number]; live: boolean; sender?: ChatSender; userHtml?: string; renderMarkdown?: (text: string) => ReactNode;
   onOpenArtifact?: NativeTranscriptProps["onOpenArtifact"]; onSendPrompt?: NativeTranscriptProps["onSendPrompt"]; onRetry?: () => void;
 }) {
   return <article aria-label={`${message.role} message`} className={message.role === "user" ? "" : "space-y-2 py-3"} data-message-id={message.id} data-settled={!message.pending}>
@@ -76,8 +77,11 @@ const TurnArticle = memo(function TurnArticle({ message, live, userHtml, renderM
         const { attachments, message: body } = parseUserAttachments(message.segments.filter(segment => segment.type !== "tool").map(segment => segment.text).join(""));
         return <div className="flex flex-col items-end gap-1.5 py-2">
           <AttachmentChips attachments={attachments} />
-          {(body || !attachments.length) && <div className="max-w-[80%] min-w-0 rounded-2xl rounded-br-sm px-3 py-2 text-sm leading-6 overflow-hidden break-words chat-message-font" style={{ background: "var(--color-user-bubble)", color: "var(--color-user-bubble-text)" }}>
-            <UserContent html={attachments.length ? undefined : userHtml} text={body} />
+          {(body || !attachments.length) && <div className="flex max-w-full items-end justify-end gap-1.5">
+            <div className="max-w-[80%] min-w-0 rounded-2xl rounded-br-sm px-3 py-2 text-sm leading-6 overflow-hidden break-words chat-message-font" style={{ background: "var(--color-user-bubble)", color: "var(--color-user-bubble-text)" }}>
+              <UserContent html={attachments.length ? undefined : userHtml} text={body} />
+            </div>
+            {sender && <SenderAvatar sender={sender} />}
           </div>}
         </div>;
       })() : (() => {
@@ -96,7 +100,7 @@ const TurnArticle = memo(function TurnArticle({ message, live, userHtml, renderM
       {(message.error_surface || message.error) && <ErrorCard error={message.error_surface} message={message.error} partial={message.partial} onRetry={onRetry} />}
     </article>;
 }, (prev, next) => sameTurn(prev.message, next.message) && shallowEqual({ ...prev, message: 0 }, { ...next, message: 0 }));
-export function NativeTranscript({ state, callbacks, renderMarkdown, userHtml, queuedMessageIds = [], onOpenArtifact, onSendPrompt }: NativeTranscriptProps) {
+export function NativeTranscript({ state, callbacks, renderMarkdown, userHtml, queuedMessageIds = [], currentUser, onOpenArtifact, onSendPrompt }: NativeTranscriptProps) {
   // Inline callbacks from the parent change identity every render; route them through a ref so memoized turns stay put.
   const latest = useRef({ renderMarkdown, onOpenArtifact, onSendPrompt, onRetry: callbacks.onRetry });
   latest.current = { renderMarkdown, onOpenArtifact, onSendPrompt, onRetry: callbacks.onRetry };
@@ -122,7 +126,7 @@ export function NativeTranscript({ state, callbacks, renderMarkdown, userHtml, q
   }
   // Retry re-runs the latest turn, so only the latest failure offers it.
   return <div className="space-y-2 text-sm text-[var(--color-text-primary)]" aria-label="Native Hermes transcript">
-    {turns.map((message, index) => message.notice ? <NoticeLine key={message.id} notice={message.notice} onCancel={message.notice.pending ? callbacks.onCancelNotice : undefined} /> : <TurnArticle key={message.id} message={message} live={state.live} userHtml={userHtml?.(message.id)} renderMarkdown={stable.renderMarkdown} onOpenArtifact={stable.onOpenArtifact} onSendPrompt={stable.onSendPrompt} onRetry={index === turns.length - 1 || turns.slice(index + 1).every(item => item.notice) ? stable.onRetry : undefined} />)}
+    {turns.map((message, index) => message.notice ? <NoticeLine key={message.id} notice={message.notice} onCancel={message.notice.pending ? callbacks.onCancelNotice : undefined} /> : <TurnArticle key={message.id} message={message} live={state.live} sender={message.role === "user" ? message.sender ?? ((message as { source?: string }).source === "durable" ? undefined : currentUser) : undefined} userHtml={userHtml?.(message.id)} renderMarkdown={stable.renderMarkdown} onOpenArtifact={stable.onOpenArtifact} onSendPrompt={stable.onSendPrompt} onRetry={index === turns.length - 1 || turns.slice(index + 1).every(item => item.notice) ? stable.onRetry : undefined} />)}
     <p role="status">{state.pendingRequests.some(request => request.kind === "approval") ? "Waiting for approval" : state.pendingRequests.some(request => request.kind === "clarify") ? "Waiting for your answer" : state.interrupted ? "Interrupted" : ""}</p>
   </div>;
 }

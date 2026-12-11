@@ -48,6 +48,8 @@ export interface ChatMessage {
   /** Waiting message whose blocking turn has ended; the next turn start belongs to it. */
   queuedReady?: boolean
   id: string; role: 'user' | 'assistant'; segments: Segment[]; startedAt: number
+  /** Author of a user prompt, when known. */
+  sender?: { name: string; email?: string }
   completedAt?: number; pending: boolean; interim?: boolean; interrupted?: boolean
   error?: string; error_surface?: ErrorSurface | null; status?: 'complete' | 'error' | 'interrupted'
   partial?: boolean; persisted_turn?: PersistedTurn | null; rowId?: number

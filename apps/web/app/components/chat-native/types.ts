@@ -21,6 +21,8 @@ export interface NativeTranscriptProps {
   /** HTML is parsed as inert formatting/mention spans, never inserted as executable HTML. */
   userHtml?: (messageId: string) => string | undefined;
   queuedMessageIds?: readonly string[];
+  /** The viewer; labels their own prompts that the server has not stored (with a sender) yet. */
+  currentUser?: { name: string; email?: string };
   /** Opens a workspace path (such as a mail draft artifact) in the content panel. */
   /** Sends a follow-up the user confirmed from inside an agent-drawn visual. */
   onSendPrompt?: (text: string) => void | Promise<void>;

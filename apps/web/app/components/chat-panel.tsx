@@ -1229,6 +1229,15 @@ export const ChatPanel = forwardRef<ChatPanelHandle, ChatPanelProps>(
 		}, [nativeConversationKey]);
 		const nativeGateway = nativeTransport === "gateway" && !!nativeConversationKey && !groupKey;
 		const revokedHandler = useRef<(key: string) => void>(() => {});
+		const [currentUser, setCurrentUser] = useState<{ name: string; email?: string } | undefined>();
+		useEffect(() => {
+			let active = true;
+			void fetch("/api/auth/me", { cache: "no-store" })
+				.then((r) => (r.ok ? (r.json() as Promise<{ user?: { displayName?: string; email?: string } }>) : null))
+				.then((p) => { if (active && p?.user) { setCurrentUser({ name: p.user.displayName || p.user.email || "", email: p.user.email }); } })
+				.catch(() => undefined);
+			return () => { active = false; };
+		}, []);
 		const nativeChat = useNativeHermesChat({ conversationKey: nativeConversationKey, enabled: nativeGateway && visible !== false, onRevoked: (key) => revokedHandler.current(key) });
 		/** Group and solo-SSE chats learn their permissions from the conversation detail; gateway chats from the snapshot. */
 		const [detailAccess, setDetailAccess] = useState<{ key: string; access: ConversationAccess | null } | null>(null);
@@ -3242,7 +3251,7 @@ export const ChatPanel = forwardRef<ChatPanelHandle, ChatPanelProps>(
 									if (container) container.scrollTop = top + container.scrollHeight - height;
 								});
 							}}>{nativeChat.loadingEarlier ? "Loading earlier messages…" : "Load earlier messages"}</button>}
-							<NativeTranscript state={nativeChat.state} onOpenArtifact={onFilePathClick} onSendPrompt={canWrite ? (text => nativeChat.send({ text })) : undefined} userHtml={(id) => nativeChat.html.get(id)} queuedMessageIds={nativeChat.queuedMessageIds} callbacks={{
+							<NativeTranscript state={nativeChat.state} currentUser={currentUser} onOpenArtifact={onFilePathClick} onSendPrompt={canWrite ? (text => nativeChat.send({ text })) : undefined} userHtml={(id) => nativeChat.html.get(id)} queuedMessageIds={nativeChat.queuedMessageIds} callbacks={{
                                 onCancelNotice: () => { setDeferredSlash(null); setCommandStatus(null); },
 								onApproval: nativeChat.approve, onClarify: nativeChat.answerClarify,
 								onSubagentTail: nativeChat.subagentTail, onSubagentSteer: nativeChat.subagentSteer,
