@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { WorkspaceContext } from '../agent-message'
 import { parseConversationAccess, type ConversationAccess, type HermesConversation } from '../hermes-conversations'
 import { getHermesEventsClient, type ConnectionState } from './events-client'
-import { applyLive, applySnapshot, beginHydration, initialReconcileState, markSteerPending, placeSteer, submitOptimistic, type ReconcileState } from './reconcile'
+import { applyLive, applySnapshot, beginHydration, expireSubmissions, initialReconcileState, markSteerPending, placeSteer, settleSubmission, submitOptimistic, type ReconcileState } from './reconcile'
 import { messageText, reduce, withNotice, type PendingRequest } from './reducer'
 import { steerOwnText, type Notice } from './notice'
 import { goalFromControl, type GoalAction, type GoalSnapshot } from './goal'
@@ -16,6 +16,8 @@ export interface NativePrompt { text: string; context?: WorkspaceContext; html?:
 export interface NativeChatOptions { conversationKey?: string; enabled: boolean; /** Called once when the server withdraws access, after local state is purged. */ onRevoked?: (key: string) => void }
 type Capability = 'read' | 'write' | 'approve' | 'derive'
 const DENIED = 'You do not have permission to do that in this chat'
+/** The socket is event-driven, so an idle chat can stay silent; this is the only timer that ends a stale prompt. */
+const SUBMISSION_EXPIRY_POLL_MS = 5_000
 const context = { now: () => Date.now(), id: () => crypto.randomUUID() }
 export interface NativeHermesChat {
   state: ReconcileState
@@ -168,6 +170,13 @@ export function useNativeHermesChat({ conversationKey, enabled, onRevoked }: Nat
       },
     })
   }, [conversationKey, enabled, resync, surface, update, clearConversation, revoke])
+  // A settled prompt whose snapshot proved the chat idle expires even if no further snapshot arrives.
+  const expiring = state.optimistic.some(item => item.settled && item.idleSince !== null)
+  useEffect(() => {
+    if (!expiring || !enabled || !conversationKey) { return }
+    const timer = setInterval(() => update(previous => expireSubmissions(previous, Date.now())), SUBMISSION_EXPIRY_POLL_MS)
+    return () => clearInterval(timer)
+  }, [expiring, enabled, conversationKey, update])
   const post = useCallback(async (action: string, body: unknown, need: Capability = 'write'): Promise<Record<string, unknown>> => {
     const key = conversationKey
     if (!key || !enabled) throw new Error('No active gateway conversation')
@@ -209,10 +218,11 @@ export function useNativeHermesChat({ conversationKey, enabled, onRevoked }: Nat
     const submittedAt = Date.now()
     const loadToken = current.current.loadToken
     if (prompt.html) optimisticHtml.current.set(clientMessageId, prompt.html)
-    update(previous => submitOptimistic(wasBusy ? previous : { ...previous, interrupted: false, optimisticSentAt: submittedAt, streamId: null, heartbeatSettledStreamId: null, sawAssistantPayload: false, interimBoundaryPending: false }, { clientId: clientMessageId, text: prompt.text, submittedAt }))
+    update(previous => submitOptimistic(wasBusy ? previous : { ...previous, interrupted: false, optimisticSentAt: submittedAt, streamId: null, heartbeatSettledStreamId: null, sawAssistantPayload: false, interimBoundaryPending: false }, { clientId: clientMessageId, text: prompt.text }))
     try {
       const result = await post('prompt', { ...prompt, clientMessageId })
       if (!live()) return
+      update(previous => settleSubmission(previous, clientMessageId, Date.now()))
       if (result.status === 'queued') {
         queued.current.add(clientMessageId)
         update(previous => {

@@ -4,8 +4,17 @@ import { normalizeMessageText, stateFromSnapshot, type GatewayChatSnapshot, type
 import { promptKey } from './notice'
 import { isTerminalSubagent, reduceSubagents } from './subagents'
 
-export interface OptimisticSubmission { clientId: string; text: string; /** Millisecond send time; orders an unresolved bubble against rows the snapshot returns. */ submittedAt?: number }
-export interface PendingSubmission extends OptimisticSubmission { knownUserIds: string[] }
+export interface OptimisticSubmission { clientId: string; text: string }
+export interface PendingSubmission extends OptimisticSubmission {
+  /** Durable user row ids that already existed when the prompt was sent. */
+  knownUserIds: string[]
+  /** The durable row the prompt was composed under; an unresolved bubble stays directly below it. */
+  anchorId: string | null
+  /** The prompt POST returned. A submission can never be dropped while it is still in flight. */
+  settled: boolean
+  /** Client-clock time of the first idle snapshot seen after settlement. */
+  idleSince: number | null
+}
 export interface ReconcileState extends SnapshotChatState {
   key: string | null; loadToken: number; hydrating: boolean; buffered: GatewayEvent[]
   optimistic: PendingSubmission[]; clientToMessage: Record<string, string>; resyncRequired: boolean
@@ -115,11 +124,19 @@ export function markSteerPending(state: ReconcileState, clientId: string): Recon
 export function submitOptimistic(state: ReconcileState, submission: OptimisticSubmission): ReconcileState {
   if (state.optimistic.some(item => item.clientId === submission.clientId)) return state
   // A message sent during a turn waits outside the transcript until Hermes reads it or starts its turn.
-  const at = submission.submittedAt ?? 0
   const message: SourcedMessage = { id: submission.clientId, role: 'user', source: state.busy ? 'queued' : 'optimistic', clientIds: [submission.clientId],
-    pending: true, startedAt: at, segments: [{ id: `${submission.clientId}:text`, type: 'text', text: submission.text, startedAt: at }] }
+    pending: true, startedAt: 0, segments: [{ id: `${submission.clientId}:text`, type: 'text', text: submission.text, startedAt: 0 }] }
+  const durable = state.messages.filter(item => item.source === 'durable')
   return { ...state, messages: [...state.messages, message], busy: true, awaitingResponse: true,
-    optimistic: [...state.optimistic, { ...submission, knownUserIds: state.messages.filter(item => item.role === 'user' && item.source === 'durable').map(item => item.id) }] }
+    optimistic: [...state.optimistic, { ...submission, knownUserIds: durable.filter(item => item.role === 'user').map(item => item.id),
+      anchorId: durable.at(-1)?.id ?? null, settled: false, idleSince: null }] }
+}
+/** The prompt POST returned; only now may the submission be dropped as unclaimed. */
+export function settleSubmission(state: ReconcileState, clientId: string, now: number): ReconcileState {
+  return state.optimistic.some(item => item.clientId === clientId && !item.settled)
+    ? { ...state, optimistic: state.optimistic.map(item => item.clientId !== clientId ? item : {
+      ...item, settled: true, idleSince: item.idleSince ?? (!state.busy && !state.streamId ? now : null) }) }
+    : state
 }
 /**
  * A steer is injected into the running turn, so it belongs where the agent is now, not under the turn.
@@ -142,18 +159,20 @@ export function placeSteer(state: ReconcileState, clientId: string): ReconcileSt
   live.splice(boundary < 0 ? (waiting < 0 ? live.length : waiting) : boundary + 1, 0, steer)
   return { ...state, messages: live, streamId: null, awaitingResponse: true, sawAssistantPayload: false }
 }
-/** How long an unmatched submission may stay visible after its chat went idle. */
+/** How long an unclaimed, settled submission may stay visible after its chat went idle. */
 const SUBMISSION_GRACE_MS = 60_000
+interface UnresolvedBubble { message: SourcedMessage; anchorId: string | null; knownUserIds: string[] }
 /**
- * Every submission ends exactly once: it claims a durable row, the transcript moves past it, or
- * its turn ends without it. Only live submissions survive in `optimistic`, and an unresolved
- * bubble is never placed below a row written after it was sent.
+ * Every submission ends exactly once: it claims a durable row, a real prompt row proves the
+ * transcript moved past it, or it expires after the chat went idle. Only live submissions
+ * survive in `optimistic`, and an unresolved bubble sits where it was composed.
  */
 function reconcileOptimistic(state: ReconcileState, base: SnapshotChatState, now: number) {
   const messages = base.messages.slice()
   const clientToMessage: Record<string, string> = {}
   const optimistic: PendingSubmission[] = []
-  const unresolved: SourcedMessage[] = []
+  const unresolved: UnresolvedBubble[] = []
+  const idle = !base.busy && !base.streamId
   let cursor = 0
   for (let i = 0; i < state.optimistic.length;) {
     const first = state.optimistic[i]
@@ -163,7 +182,7 @@ function reconcileOptimistic(state: ReconcileState, base: SnapshotChatState, now
     for (let row = cursor; row < messages.length && match < 0; row++) {
       const message = messages[row]
       if (message.role !== 'user' || first.knownUserIds.includes(message.id)) continue
-      const held = message.source === 'queued'
+      const held = message.source !== 'durable'
       if (message.clientIds?.includes(first.clientId)) { match = row; consumed = 1; durable = !held; break }
       const target = promptKey(messageText(message))
       if (!target) continue
@@ -179,46 +198,59 @@ function reconcileOptimistic(state: ReconcileState, base: SnapshotChatState, now
     if (match >= 0 && durable) {
       const ids = state.optimistic.slice(i, i + consumed).map(item => item.clientId)
       messages[match] = { ...messages[match], clientIds: [...new Set([...(messages[match].clientIds ?? []), ...ids])] }
-      for (const id of ids) clientToMessage[id] = messages[match].id
+      for (const id of ids) { clientToMessage[id] = messages[match].id }
       cursor = match + 1
       i += consumed
       continue
     }
     if (match >= 0) {
-      // A queue row already shows the text; hold the submission for its durable row instead of adding a second bubble.
-      messages[match] = { ...messages[match], clientIds: [...new Set([...(messages[match].clientIds ?? []), first.clientId])] }
-      clientToMessage[first.clientId] = messages[match].id
-      optimistic.push(first)
-      i++
+      // A queued or live row already shows the text, merged across every submission it covers.
+      const held = state.optimistic.slice(i, i + consumed)
+      const ids = held.map(item => item.clientId)
+      messages[match] = { ...messages[match], clientIds: [...new Set([...(messages[match].clientIds ?? []), ...ids])] }
+      for (const id of ids) { clientToMessage[id] = messages[match].id }
+      for (const item of held) { optimistic.push(item) }
+      i += consumed
       continue
     }
-    // A prompt written after this one was sent means the transcript moved past it.
-    const movedOn = first.submittedAt !== undefined && messages.some(message => message.role === 'user'
-      && message.source === 'durable' && message.startedAt > 0 && message.startedAt > first.submittedAt!)
-    const abandoned = !base.busy && !base.streamId && now - (first.submittedAt ?? now) > SUBMISSION_GRACE_MS
-      && !messages.some(message => message.role === 'user' && message.source === 'queued')
-    if (movedOn || abandoned) { i++; continue }
-    optimistic.push(first)
+    const idleSince = idle && first.settled ? first.idleSince ?? now : null
+    // Only a real, unclaimed prompt row, seen while the chat is idle, proves this submission was skipped.
+    const movedOn = idle && first.settled && messages.some(message => message.role === 'user'
+      && message.source === 'durable' && !message.notice && !message.clientIds?.length
+      && !first.knownUserIds.includes(message.id))
+    const expired = first.settled && idleSince !== null && now - idleSince > SUBMISSION_GRACE_MS
+    if (movedOn || expired) { i++; continue }
+    optimistic.push({ ...first, idleSince })
     const existing = state.messages.find(message => message.id === first.clientId)
-    const startedAt = first.submittedAt ?? existing?.startedAt ?? 0
-    unresolved.push(existing
-      ? { ...existing, startedAt, segments: existing.segments.map(segment => ({ ...segment, startedAt })) }
-      : { id: first.clientId, role: 'user', source: 'optimistic', clientIds: [first.clientId], pending: true, startedAt,
-        segments: [{ id: `${first.clientId}:text`, type: 'text', text: first.text, startedAt }] })
+    unresolved.push({ anchorId: first.anchorId, knownUserIds: first.knownUserIds, message: existing
+      ? { ...existing, segments: [...existing.segments] }
+      : { id: first.clientId, role: 'user', source: 'optimistic', clientIds: [first.clientId], pending: true, startedAt: 0,
+        segments: [{ id: `${first.clientId}:text`, type: 'text', text: first.text, startedAt: 0 }] } })
     i++
   }
   return { messages, clientToMessage, optimistic, unresolved }
 }
-/** Place a bubble still waiting for a row at its submission position, never under newer durable output. */
-function insertUnresolved(messages: SourcedMessage[], bubbles: readonly SourcedMessage[]): void {
-  for (const bubble of bubbles) {
+/** Place a bubble still waiting for a row directly under the row it was composed beneath. */
+function insertUnresolved(messages: SourcedMessage[], bubbles: readonly UnresolvedBubble[]): void {
+  for (const { message, anchorId, knownUserIds } of bubbles) {
     // A running-steer rebuild may already have carried the bubble into the timeline.
-    if (messages.some(message => message.id === bubble.id)) continue
-    const at = bubble.startedAt > 0
-      ? messages.findIndex(message => message.startedAt > 0 && message.startedAt > bubble.startedAt)
-      : -1
-    messages.splice(at < 0 ? messages.length : at, 0, bubble)
+    if (messages.some(item => item.id === message.id)) continue
+    const anchor = anchorId ? messages.findIndex(item => item.id === anchorId) : -1
+    if (anchor >= 0) { messages.splice(anchor + 1, 0, message); continue }
+    const known = messages.findLastIndex(item => knownUserIds.includes(item.id))
+    if (known >= 0) { messages.splice(known + 1, 0, message); continue }
+    const live = messages.findIndex(item => item.source === 'live' || item.source === 'queued')
+    messages.splice(live < 0 ? 0 : live, 0, message)
   }
+}
+/** Drop settled submissions whose chat has stayed idle past the grace period, without waiting for a snapshot. */
+export function expireSubmissions(state: ReconcileState, now: number): ReconcileState {
+  const gone = new Set(state.optimistic
+    .filter(item => item.settled && item.idleSince !== null && now - item.idleSince > SUBMISSION_GRACE_MS)
+    .map(item => item.clientId))
+  if (!gone.size) return state
+  return { ...state, optimistic: state.optimistic.filter(item => !gone.has(item.clientId)),
+    messages: state.messages.filter(message => !gone.has(message.id)) }
 }
 /** Stale fetches are identity no-ops. Repeated snapshots replace the base identically. */
 export function applySnapshot(state: ReconcileState, snapshot: GatewayChatSnapshot, loadToken: number, ctx: ReducerContext): ReconcileState {
