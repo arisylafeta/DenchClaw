@@ -9,6 +9,7 @@ from .gmail_driver import GmailDriver
 from .gmail_body import extract_bodies
 from .attachment import describe
 from .crm_visibility import normalize_email, parse_email_addresses, ensure_person, visibility, is_common_email_provider, reply_matches
+from .ingest import forward_inbound_to_backend
 
 
 def stable_id(prefix, value):
@@ -157,6 +158,17 @@ def sync_gmail(db, account, since=None, apply=False, driver=None, thread_id=None
             else:
                 fields.update(id=message_id,direction=direction,transport='gmail',purpose='personal' if outbound else None,identity_key=identity,state='accepted' if outbound else 'received',accepted_at=date if outbound else None)
                 cur.execute('insert into mail_message('+','.join(fields)+') values('+','.join(['%s']*len(fields))+')',tuple(fields.values()))
+                if not outbound:
+                    forward_inbound_to_backend({
+                        'providerThreadId': raw['threadId'],
+                        'mailbox': account,
+                        'fromAddress': sender,
+                        'toAddresses': recipients['to'],
+                        'subject': headers.get('subject'),
+                        'bodyText': body,
+                        'rfcMessageId': rfc_id,
+                        'gmailMessageId': gmail_id,
+                    })
             cur.execute('update mail_message set last_synced_at=now() where id=%s',(message_id,))
             if outbound:
                 cur.execute("insert into mail_event(message_id,type,source,provider_event_id,occurred_at,detail) values(%s,'sent','gmail',%s,%s,'{}') on conflict do nothing",(message_id,'sent:'+account.lower()+':'+gmail_id,date))

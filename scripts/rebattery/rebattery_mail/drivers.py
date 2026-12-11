@@ -220,7 +220,8 @@ class GmailSendDriver:
             message_id = payload.get('id') or payload.get('messageId')
             if not message_id:
                 raise UnknownOutcome('gmail_send_missing_receipt')
-            return {'gmail_message_id':message_id,'provider_message_id':None}
+            thread_id = payload.get('threadId') or payload.get('thread_id')
+            return {'gmail_message_id':message_id,'provider_message_id':None,**({'gmail_thread_id':thread_id} if thread_id else {})}
         except (OSError,TimeoutError,subprocess.TimeoutExpired,ValueError) as exc:
             raise UnknownOutcome('gmail_send_uncertain') from exc
 
