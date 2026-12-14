@@ -193,6 +193,9 @@ function workspaceNameFromPath(inputPath: string | null | undefined): string | n
   return workspaceNameFromDirName(top);
 }
 
+// Retired Hermes profiles that still exist on disk but must not appear in the CRM.
+const HIDDEN_HERMES_PROFILES = new Set(["sourcing"]);
+
 function scanWorkspaceNames(stateDir: string): string[] {
   // When running Hermes backend, discover profiles from ~/.hermes/profiles/
   if (process.env.DENCH_AGENT_BACKEND === "hermes") {
@@ -205,6 +208,7 @@ function scanWorkspaceNames(stateDir: string): string[] {
             e.name !== DEFAULT_PROFILE &&
             // "agent-*" profiles serve platform agents (MCP), not CRM chats: keep them out of the sidebar.
             !e.name.startsWith("agent-") &&
+            !HIDDEN_HERMES_PROFILES.has(e.name) &&
             e.isDirectory() &&
             existsSync(join(profilesRoot, e.name, "config.yaml")),
         )
