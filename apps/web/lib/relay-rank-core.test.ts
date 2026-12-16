@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BANDS, dealValue, isAutomated, largeLot, matchName, mergeByPerson, rankItems, scoreSignals, signalsOf, waited, waitedLabel, WEIGHTS, type RankItem } from "./relay-rank-core";
+import { BANDS, conversationSubject, dealValue, isAutomated, largeLot, matchName, mergeByPerson, rankItems, scoreSignals, signalsOf, waited, waitedLabel, WEIGHTS, type RankItem } from "./relay-rank-core";
 
 // Friday 20 Nov 2026, 10:00 London.
 const now = new Date("2026-11-20T10:00:00Z");
@@ -281,7 +281,7 @@ describe("long waits", () => {
       text: "Hi Alex, I have completed our profile as far as possible. However, I could not find an option to enter our annual capacity. Could you please let me know if any additional information is required from our side?" });
     const s = score([revomet]);
     expect(s.why.join(" ")).not.toMatch(/nothing at stake/);
-    expect(["now", "today"]).toContain(s.band);
+    expect(s.band).not.toBe("later");
   });
 });
 
@@ -319,7 +319,9 @@ describe("money", () => {
       expect(s.tag).toBe("Money");
       expect(s.why.join(" ")).not.toMatch(/a thanks, holding reply or no/);
     }
-    expect(["now", "today"]).toContain(score([{ ...chris, waitingSince: workingDaysAgo(12) }]).band);
+    // As on the live list: a draft waiting, and emails from him over months.
+    const live = { ...chris, waitingSince: workingDaysAgo(12), hasDraft: true, inboundEmails: 8, firstInboundAt: "2026-06-01T09:00:00Z" };
+    expect(["now", "today"]).toContain(score([live]).band);
   });
   it("leaves a plain thanks low, but not one that asks something", () => {
     expect(signalsOf([item({ situation: "ack", text: "Thanks Alex, all good." })], now).lowStake).toBe(true);
@@ -344,7 +346,7 @@ describe("asks that carry stake", () => {
   it("counts a seller asking to be listed as a seller offer (carsgarage.sk, 35 d)", () => {
     const s = score([item({ email: "info@carsgarage.example", name: null, contactType: "supplier", situation: "listing", waitingSince: workingDaysAgo(25) })]);
     expect(s.why.join(" ")).toMatch(/seller offer or listing \+10/);
-    expect(s.band).toBe("today");
+    expect(s.band).not.toBe("later");
   });
 });
 
@@ -354,5 +356,28 @@ describe("answered on the thread", () => {
     expect(rankItems([answered], now)).toEqual([]);
     const other = item({ id: "open2", email: "remi@buyer.example", name: "Remi P", situation: "buyer_needs" });
     expect(rankItems([answered, other], now).map((r) => r.itemIds)).toEqual([["open2"]]);
+  });
+});
+
+describe("conversationSubject", () => {
+  it("takes reply and forward prefixes off, so a reply Gmail filed on another thread is the same conversation", () => {
+    expect(conversationSubject("Re: Your Jaguar Land Rover LR166066 packs")).toBe(conversationSubject("Your Jaguar Land Rover LR166066 packs"));
+    expect(conversationSubject("RE: FW: AW:  Bulk  Pack Offtake ")).toBe("bulk pack offtake");
+    expect(conversationSubject("Fwd: Re[2]: SV: TR: Quote")).toBe("quote");
+    expect(conversationSubject("")).toBeNull();
+    expect(conversationSubject(null)).toBeNull();
+  });
+  it("keeps a fresh email on another subject apart (Lance: our stock email is no answer to his enquiry)", () => {
+    expect(conversationSubject("Planning for 2027")).not.toBe(conversationSubject("Re: FW: ReBattery Supply Update - June 2026"));
+    expect(conversationSubject("Re: Tesla Model 3 / Model Y Long Range packs (76 kWh+)"))
+      .not.toBe(conversationSubject("Urgent - Tesla Model Y 60 kWh LFP packs in Lithuania - SoH reports and delivered price to France"));
+  });
+});
+
+describe("bands", () => {
+  it("keeps Today narrow: a long wait alone is not enough for it", () => {
+    expect(BANDS).toEqual([["now", 65], ["today", 57], ["week", 25]]);
+    const listingSeller = score([item({ contactType: "supplier", situation: "listing", hasDraft: true, waitingSince: workingDaysAgo(21) })]);
+    expect(listingSeller.band).toBe("week");
   });
 });

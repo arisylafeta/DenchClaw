@@ -109,8 +109,9 @@ export const WEIGHTS = {
   lowStake: -14,
 } as const;
 
-/** The lowest score in each band; anything below the last is "later". */
-export const BANDS: [RankBand, number][] = [["now", 65], ["today", 45], ["week", 25]];
+/** The lowest score in each band; anything below the last is "later". "today" starts at 57 so it holds about 15 people
+ * (16 Dec 2026: at 45 it held 40 once long waits kept counting). */
+export const BANDS: [RankBand, number][] = [["now", 65], ["today", 57], ["week", 25]];
 
 /** Who counts as the trading side, and the email kinds that mean money on the table. */
 const LEAD_TYPES = new Set(["buyer", "supplier"]);
@@ -222,6 +223,19 @@ export function waited(since: string | null, now = new Date()): { days: number; 
 
 /** "today", "1 d", "7 d". */
 export const waitedLabel = (days: number) => (days <= 0 ? "today" : `${days} d`);
+
+// ---------- one conversation ----------
+
+const REPLY_PREFIX = /^\s*(?:re|fwd?|aw|wg|sv|vs|tr|rv|antw|r)\s*(?:\[\d+\])?\s*:\s*/i;
+
+/** A subject as one conversation: reply and forward prefixes (Re:, Fwd:, AW:, WG:, SV:, TR:...) off, case and spacing
+ * folded. Null for an empty subject, which matches nothing. */
+export function conversationSubject(subject: string | null | undefined): string | null {
+  let t = (subject ?? "").trim();
+  for (let prev = ""; prev !== t;) { prev = t; t = t.replace(REPLY_PREFIX, ""); }
+  t = t.replace(/\s+/g, " ").trim().toLowerCase();
+  return t || null;
+}
 
 // ---------- one row per person ----------
 

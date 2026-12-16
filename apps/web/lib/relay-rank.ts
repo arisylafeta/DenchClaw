@@ -4,7 +4,7 @@ import { mailboxScopeSql } from "./mail-scope";
 import { listRelayItems, relayCounts, settleItems, type RelayCounts, type RelayItem } from "./relay";
 import { isPersonalDomain } from "./relay-identity";
 import { personKeys } from "./relay-people";
-import { rankItems, type RankBand, type RankItem, type WaitingRow } from "./relay-rank-core";
+import { conversationSubject, rankItems, type RankBand, type RankItem, type WaitingRow } from "./relay-rank-core";
 
 export type { RankBand, WaitingRow } from "./relay-rank-core";
 
@@ -20,14 +20,15 @@ export type WaitingView = {
 const TRADED = "('bought_from_us','sold','became_trade')";
 const AT = "coalesce(m.sent_at, m.accepted_at, m.created_at)";
 
-type ItemFacts = { id: string; waiting_inbound: string[]; deal_status: string | null; deal_held: boolean; deal_value: string | null; deal_quantity: string | null; has_draft: boolean; answered: boolean; last_inbound: string | null };
+type ItemFacts = { id: string; waiting_inbound: string[]; deal_status: string | null; deal_held: boolean; deal_value: string | null; deal_quantity: string | null; has_draft: boolean; answered: boolean; last_inbound: string | null; subject: string | null };
 type SenderFacts = {
   email: string; person_id: string | null; merged_into: string[]; company_id: string | null; customer: boolean;
   past_deals: number; inbound: number; first_inbound: string | null;
 };
 
 /** Per email: their messages since Alex last wrote on the thread, the linked deal, an unsent draft, their newest message on
- * the thread, and whether we wrote on the thread after it (to them, or to anyone when Relay has no address for them). */
+ * the thread and its subject, and whether we wrote on the thread after it (to them, or to anyone when Relay has no address
+ * for them). */
 const itemFacts = (ownerId: string, ids: string[]) => queryPg<ItemFacts>(
   `select i.id,
      coalesce((select array_agg(${AT}::text order by ${AT}) from mail_message m
@@ -41,7 +42,9 @@ const itemFacts = (ownerId: string, ids: string[]) => queryPg<ItemFacts>(
          and (i.counterpart_email is null or lower(i.counterpart_email) = any(select lower(a) from unnest(o.to_emails || o.cc_emails) a))
          and coalesce(o.sent_at, o.accepted_at, o.created_at) > coalesce((select max(${AT}) from mail_message m
            where m.thread_id = i.mail_thread_id and m.direction = 'inbound' and m.state = 'received'), '-infinity'::timestamptz)) as answered,
-     (select max(${AT}) from mail_message m where m.thread_id = i.mail_thread_id and m.direction = 'inbound' and m.state = 'received') as last_inbound
+     (select max(${AT}) from mail_message m where m.thread_id = i.mail_thread_id and m.direction = 'inbound' and m.state = 'received') as last_inbound,
+     (select m.subject from mail_message m where m.thread_id = i.mail_thread_id and m.state in ('received','accepted')
+       order by (m.direction = 'inbound') desc, ${AT} desc limit 1) as subject
    from relay_item i left join crm_bulk_listings b on b.id = i.bulk_listing_id
    where i.owner_id = $1::uuid and i.id = any($2)`, [ownerId, ids]);
 
@@ -72,12 +75,13 @@ const writtenTo = (emails: string[], domains: string[]) => queryPg<{ address: st
    where m.direction = 'outbound' and m.state in ('accepted','received') and m.campaign_id is null and coalesce(m.purpose, '') <> 'marketing'
      and (lower(a) = any($1) or split_part(lower(a), '@', 2) = any($2))`, [emails, domains]);
 
-/** When anyone at ReBattery last wrote to each address by hand, on any thread (campaigns aside): a reply on another thread
- * answers them too, as relay_scan.py's "owner wrote to them since" does. */
-const lastWroteTo = (emails: string[]) => queryPg<{ address: string; at: string }>(
-  `select lower(a) as address, max(${AT}) as at from mail_message m, unnest(m.to_emails || m.cc_emails) a
+/** When anyone at ReBattery last wrote to each address by hand, per subject, on any thread (campaigns aside). A reply in
+ * the same conversation that Gmail filed on another thread (same subject once Re:/Fwd: are off) answers them; a fresh
+ * email on another subject does not (Alex, 16 Dec 2026: our 3 Dec stock email is no answer to Lance's October enquiry). */
+const lastWroteTo = (emails: string[]) => queryPg<{ address: string; subject: string | null; at: string }>(
+  `select lower(a) as address, m.subject, max(${AT}) as at from mail_message m, unnest(m.to_emails || m.cc_emails) a
    where m.direction = 'outbound' and m.state = 'accepted' and m.campaign_id is null and coalesce(m.purpose, '') <> 'marketing'
-     and lower(a) = any($1) group by 1`, [emails]);
+     and lower(a) = any($1) group by 1, 2`, [emails]);
 
 /** The fields of a Relay email the ranking reads. */
 export type RankSource = Pick<RelayItem, "id" | "status" | "tab" | "priority" | "counterpart_name" | "counterpart_email" | "company" | "contact_type"
@@ -110,7 +114,12 @@ export async function rankInputs(ownerId: string, items: RankSource[]): Promise<
   const [facts, senders, written, people, wrote] = await Promise.all([
     itemFacts(ownerId, items.map((i) => i.id)), senderFacts(ownerId, emails, domains), writtenTo(emails, domains), personKeys(ownerId, emails), lastWroteTo(emails),
   ]);
-  const wroteAt = new Map(wrote.map((w) => [w.address, Date.parse(iso(w.at) ?? "") || 0]));
+  // Address + conversation subject -> our newest email to them in that conversation.
+  const wroteAt = new Map<string, number>();
+  for (const w of wrote) {
+    const key = `${w.address}\n${conversationSubject(w.subject)}`;
+    if (conversationSubject(w.subject)) wroteAt.set(key, Math.max(wroteAt.get(key) ?? 0, Date.parse(iso(w.at) ?? "") || 0));
+  }
   const factOf = new Map(facts.map((f) => [f.id, f]));
   const senderOf = new Map(senders.map((s) => [s.email, s]));
   const wroteTo = new Set(written.map((w) => w.address));
@@ -137,8 +146,8 @@ export async function rankInputs(ownerId: string, items: RankSource[]): Promise<
       firstInboundAt: iso(s?.first_inbound),
       hasDraft: f?.has_draft ?? false,
       scheduledAt: iso(i.scheduled_at),
-      // Our newest message to them, on this thread or any other, came after their newest on this one.
-      answered: !!f?.answered || (wroteAt.get(email) ?? 0) > (Date.parse(iso(f?.last_inbound ?? i.waiting_since) ?? "") || Infinity),
+      // We wrote to them after their newest message here: on this thread, or in the same conversation on another one.
+      answered: !!f?.answered || (wroteAt.get(`${email}\n${conversationSubject(f?.subject)}`) ?? 0) > (Date.parse(iso(f?.last_inbound ?? i.waiting_since) ?? "") || Infinity),
     };
   });
 }
