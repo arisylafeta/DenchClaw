@@ -3,11 +3,11 @@ import { execFile } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { identitySignatures, sameVersion, splitCopy } from "./mail-draft-actions";
 import { queryPg } from "./postgres";
-import { editRelayDraft, markDone, readRelayItem, RELAY_OWNER_EMAIL, RelayError, updateRelayItem } from "./relay";
+import { markDone, readRelayItem, RELAY_OWNER_EMAIL, RelayError, updateRelayItem } from "./relay";
 import { CHAT_HOLD_SECONDS, MAX_CHAT_SEND, approvalProblems, parseLondonTime, readTokenProblem, senderKeyOf, sendProblemWords, sendProblems } from "./relay-chat-act-core";
 import { readTokenFor } from "./relay-read";
 import { draftFlags } from "./relay-chat-core";
-import { chatDeskWrite, startDesk, waitForDesk } from "./relay-desk";
+import { chatDeskWrite } from "./relay-desk";
 import { attachFile } from "./relay-files";
 import { attachStockList, changeSender, detachFile, settleStuckSend, suggestStockFilters } from "./relay";
 import { SENDERS, type SenderKey } from "./relay-senders";
@@ -15,15 +15,14 @@ import { parseFills, unfilledGaps } from "./relay-price-core";
 import { addTurn, cancelAll, draftRows, isSent, sendWithLinked, setLinked, type TalkRow } from "./relay-talk";
 
 /**
- * Relay in Alex's Claude chat, the acting part: "ok" (approve the exact version he saw), edit, skip, done, snooze, send,
- * send later and stop, called by the chat connector (scripts/rebattery/relay_chat_mcp.py) through
+ * Relay in Alex's Claude chat, the acting part: write (the chat's own email), "ok" (approve the exact version he saw),
+ * skip, done, snooze, send, send later and stop, called by the chat connector (scripts/rebattery/relay_chat_mcp.py) through
  * /api/relay/internal/chat/act. Sending goes through Relay's own send (sendWithLinked: versions, recipients, gaps, the
  * buyer/supplier guard, the reply first), and only for drafts approved here on the version they still have. Every action
  * is written to the email's conversation in Relay, so the page shows what was done from the chat.
  */
 
 const SEND_FLAG = process.env.RELAY_CHAT_SEND_FLAG || "/root/.hermes/workspace/relay/chat-send-on";
-const CHECKER = process.env.RELAY_CHECKER || "/root/denchclaw/scripts-live/scripts/rebattery/relay_check_drafts.py";
 
 type Owner = { id: string; email: string };
 
@@ -33,7 +32,7 @@ export async function chatOwner(): Promise<Owner> {
   return owner;
 }
 
-type ApprovalRow = { id: string; approved_version: string | null; approved_note: string | null; must_fix: string[] | null; files: number };
+type ApprovalRow = { id: string; approved_version: string | null; approved_note: string | null; files: number };
 
 /** The drafts of an email that would go on "send": the reply and the linked emails ticked to go, unsent. */
 async function going(itemId: string, ownerId: string): Promise<TalkRow[]> {
@@ -45,8 +44,7 @@ async function going(itemId: string, ownerId: string): Promise<TalkRow[]> {
 async function approvals(ids: string[]): Promise<Map<string, ApprovalRow>> {
   if (!ids.length) return new Map();
   const rows = await queryPg<ApprovalRow>(
-    `select d.id, d.approved_version, d.approved_note, coalesce(jsonb_array_length(m.personalization->'attachments'), 0)::int as files,
-            case when d.checked_version = m.updated_at::text then array(select jsonb_array_elements_text(coalesce(d.checks->'must_fix', '[]'::jsonb))) end as must_fix
+    `select d.id, d.approved_version, d.approved_note, coalesce(jsonb_array_length(m.personalization->'attachments'), 0)::int as files
        from relay_draft d join mail_message m on m.id = d.mail_message_id where d.id = any($1)`, [ids]);
   return new Map(rows.map((r) => [r.id, r]));
 }
@@ -85,7 +83,7 @@ async function readiness(rows: TalkRow[]) {
     const a = found.get(r.id);
     return {
       row: r, label: label(r), approval: a,
-      wrong: [...draftFlags(r.body_text ?? "", r.updated_at, now, a?.files ?? 0), ...(a?.must_fix ?? []).filter((m) => !m.startsWith("A call time is left as a gap"))],
+      wrong: draftFlags(r.body_text ?? "", r.updated_at, now, a?.files ?? 0),
       gaps: unfilledGaps(main, parseFills(r.fills)),
     };
   });
@@ -263,42 +261,6 @@ export async function snooze(owner: Owner, itemId: string, until: string) {
   return { snoozed_until: at.toISOString() };
 }
 
-/**
- * Edits. replace: Alex's own words, swapped in exactly in one draft (no model). instruction: Relay's writer (Opus, the
- * desk) changes the drafts as he asks, then the checker reads them again. Either way the approval drops, as the version changes.
- */
-export async function edit(owner: Owner, itemId: string, opts: { draftId?: string; replace?: { from: string; to: string }; instruction?: string; dryRun: boolean }) {
-  if (opts.replace) {
-    if (!opts.draftId) throw new RelayError(400, "Say which draft to change (draft_id).");
-    const rows = await going(itemId, owner.id);
-    const row = rows.find((r) => r.id === opts.draftId);
-    if (!row?.updated_at) throw new RelayError(404, "That draft isn't on this email.");
-    const signatures = await identitySignatures();
-    const main = splitCopy(row.body_text, signatures.get(row.identity_key ?? "") ?? null).main;
-    const times = main.split(opts.replace.from).length - 1;
-    if (times !== 1) throw new RelayError(409, times ? `"${opts.replace.from}" appears ${times} times; quote more of it.` : `"${opts.replace.from}" isn't in that draft.`);
-    const body = main.replace(opts.replace.from, opts.replace.to);
-    if (opts.dryRun) return { would_be: body, dry_run: true };
-    await editRelayDraft(row.id, owner.id, row.updated_at, { body }, { reason: "Edited in Alex's Claude chat", by: "alex" });
-    return { edited: row.id, body };
-  }
-  if (!opts.instruction?.trim()) throw new RelayError(400, "Say what to change.");
-  if (opts.dryRun) return { would_ask_writer: opts.instruction, dry_run: true };
-  const run = await startDesk(itemId, owner.id, "chat", opts.instruction);
-  const status = await waitForDesk(run.id, "chat");
-  if (status !== "done") throw new RelayError(502, `Relay's writer didn't finish (${status}).`);
-  const [said] = await queryPg<{ text: string }>(
-    "select text from relay_talk where item_id = $1 and role = 'relay' and created_at >= $2::timestamptz order by created_at desc limit 1", [itemId, run.created_at]);
-  const checked = await new Promise<string>((resolve) => {
-    execFile("/usr/bin/python3", [CHECKER, "--apply", "--item", itemId], { timeout: 240_000, cwd: "/root/denchclaw/scripts-live" },
-      (error, stdout) => resolve(error ? "" : stdout));
-  });
-  let checks: unknown = null;
-  try { checks = JSON.parse(checked).results; } catch { /* the card shows "not checked yet" */ }
-  const rows = await going(itemId, owner.id);
-  return { writer_says: said?.text ?? null, drafts: rows.map((r) => ({ ...summary(r), body: r.body_text })), checks };
-}
-
 /** A reply written in the chat needs proof the chat read the email as it is now (relay_email's read_token). */
 async function requireRead(itemId: string, ownerId: string, given: string): Promise<void> {
   const item = await readRelayItem(itemId, ownerId);
@@ -374,9 +336,23 @@ export async function chatAct(tool: string, raw: unknown): Promise<unknown> {
       return moveSender(owner, itemId, draftId, key, dryRun);
     }
     case "relay_write": {
-      // The reply, written in the chat (or Alex's own words: alex_words). Replaces Relay's reply as one change, with Undo.
+      // The reply, written in the chat (or Alex's own words: alex_words), as one change with Undo. With draft_id: one of
+      // the emails that go with it, rewritten whole.
       const itemId = need("item_id");
       await requireRead(itemId, owner.id, str("read_token"));
+      if (str("draft_id")) {
+        const row = (await going(itemId, owner.id)).find((r) => r.id === str("draft_id"));
+        if (!row?.updated_at) throw new RelayError(404, "That draft isn't on this email (relay_email lists them).");
+        if (str("from")) throw new RelayError(400, "To change who it goes from, use relay_from.");
+        const said = await chatDeskWrite(itemId, "relay_update_draft", { draft_id: row.id, version: new Date(row.updated_at).toISOString(), body: need("body"),
+          ...(str("subject") ? { subject: str("subject") } : {}), reason: args.alex_words === true ? "Alex's words, in his Claude chat" : "Written in Alex's Claude chat" },
+          args.alex_words === true ? "alex" : "relay", dryRun, await senderOf(row.id));
+        if (!dryRun) {
+          await clearFailures(itemId);
+          await addTurn(itemId, owner.id, "relay", `${label(row)} was rewritten in Alex's Claude chat.`, "all", null);
+        }
+        return { result: said };
+      }
       const key = str("from") ? senderKeyOf(str("from")) : null;
       if (str("from") && !key) throw new RelayError(400, `Relay sends from ${SENDERS.map((s) => s.address).join(", ")}.`);
       const primary = (await going(itemId, owner.id).catch(() => [])).find((r) => r.role === "primary");
@@ -439,13 +415,6 @@ export async function chatAct(tool: string, raw: unknown): Promise<unknown> {
       const filters = await suggestStockFilters(draftId, owner.id);
       if (dryRun) return { would_attach_stock_list: filters, dry_run: true };
       return attachStockList(draftId, owner.id, filters);
-    }
-    case "relay_edit": {
-      const replace = args.replace && typeof args.replace === "object" ? args.replace as { from?: unknown; to?: unknown } : null;
-      return edit(owner, need("item_id"), {
-        draftId: str("draft_id") || undefined, instruction: str("instruction") || undefined, dryRun,
-        replace: replace && typeof replace.from === "string" && typeof replace.to === "string" && replace.from ? { from: replace.from, to: replace.to } : undefined,
-      });
     }
     default: throw new RelayError(404, `Unknown tool ${tool}.`);
   }

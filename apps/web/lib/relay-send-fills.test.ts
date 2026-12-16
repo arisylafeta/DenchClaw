@@ -36,7 +36,7 @@ vi.mock("./mail-draft-actions", () => ({
   changeDraftIdentity: vi.fn(), identitySignatures: vi.fn(), textToHtml: (t: string) => t, splitCopy: vi.fn(),
 }));
 
-const { scheduleSend, saveToGmailDrafts, readSeenFills } = await import("./relay");
+const { scheduleSend } = await import("./relay");
 
 const MARKER = "[BLANK: price for Volkswagen ID.3 62 kWh, 2020 (ref stock:sto_1)]";
 const BODY = `Hi Ben,\n\nThe ID.3 pack is ${MARKER}, collected.\n\nAlex`;
@@ -92,16 +92,4 @@ describe("sending fills the prices in before the pin", () => {
     expect(mail.edits).toEqual([]);
   });
 
-  it("keeps a draft with an open gap out of Gmail", async () => {
-    db.fills = [];
-    await expect(saveToGmailDrafts("d1", "u1")).rejects.toThrow(/gap to fill in before this can go to Gmail drafts/);
-    expect(mail.edits).toEqual([]);
-  });
-
-  it("reads the fills a page sends back", () => {
-    expect(readSeenFills(undefined)).toEqual({});
-    expect(readSeenFills([{ key: "stock:sto_1", value: 5040 }, { key: "market:a", value: null }])).toEqual({ seen: [{ key: "stock:sto_1", value: 5040 }, { key: "market:a", value: null }] });
-    expect(readSeenFills([{ key: 1, value: 2 }])).toHaveProperty("error");
-    expect(readSeenFills("x")).toHaveProperty("error");
-  });
 });

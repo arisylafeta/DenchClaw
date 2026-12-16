@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { greetingRule, pickExamples, voiceExamplesBlock, voiceGuideBlock } from "./relay-voice";
+import { pickExamples } from "./relay-voice";
 
 const ex = (inbound: string, contact_type: string | null, sent_at: string, reply = "Hi Tom,\n\nThanks.\n\nBest,\nAlex") => ({ inbound, reply, contact_type, sent_at });
 
@@ -21,27 +21,3 @@ describe("pickExamples", () => {
   });
 });
 
-describe("voice blocks", () => {
-  it("says nothing without a voice", () => {
-    expect(voiceGuideBlock(null)).toBe("");
-    expect(voiceExamplesBlock(null, [])).toBe("");
-    expect(greetingRule(false)).toContain('sign off "Best');
-  });
-  it("marks examples as style only and keeps the card", () => {
-    const block = voiceExamplesBlock("**When** a buyer asks price", [ex("Price?", "buyer", "2026-01-01")]);
-    expect(block).toContain("**When** a buyer asks price");
-    expect(block).toContain("style only");
-    expect(block).toContain("Alex replied:\nHi Tom,");
-    expect(greetingRule(true)).toContain("How Alex writes");
-  });
-  it("signs a team inbox's email as the team, whatever the voice says", () => {
-    for (const hasVoice of [true, false]) {
-      const rule = greetingRule(hasVoice, "buy");
-      expect(rule).toContain("buy@rebattery.io");
-      expect(rule).toContain('"The ReBattery team"');
-      expect(rule).toContain("never use Alex's name");
-      expect(rule).not.toContain('"Best,\\nAlex"');
-    }
-    expect(greetingRule(false, "alex")).toContain('sign off "Best,\\nAlex"');
-  });
-});

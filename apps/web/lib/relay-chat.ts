@@ -61,18 +61,6 @@ async function newestBetween(addresses: string[]): Promise<{ at: string | null; 
   return row?.at ? { at: row.at, inbound: row.direction === "inbound" } : null;
 }
 
-/** The checker's reading of each draft (relay_check_drafts.py), only where it read the version Relay has now. */
-async function checksFor(draftIds: string[]): Promise<Map<string, { must_fix: string[]; to_verify: string[] }>> {
-  // The checker's call-time note duplicates the card's own flag (draftFlags); the card keeps one.
-  if (!draftIds.length) return new Map();
-  const rows = await queryPg<{ id: string; checks: { must_fix?: string[]; to_verify?: string[] } | null }>(
-    `select d.id, d.checks from relay_draft d join mail_message m on m.id = d.mail_message_id
-      where d.id = any($1) and d.checks is not null and d.checked_version = m.updated_at::text`, [draftIds]).catch(() => []);
-  return new Map(rows.map((r) => [r.id, {
-    must_fix: (r.checks?.must_fix ?? []).filter((m) => !m.startsWith("A call time is left as a gap")), to_verify: r.checks?.to_verify ?? [],
-  }]));
-}
-
 /** The files on each draft: name, size and sha256 (to remove one). */
 async function filesFor(draftIds: string[]): Promise<Map<string, { file: string; size_kb: number; sha256: string }[]>> {
   if (!draftIds.length) return new Map();
@@ -99,18 +87,9 @@ async function todosFor(itemIds: string[]) {
     `select id, item_id, title, detail, kind, state from relay_todo where item_id = any($1) and state in ('suggested', 'accepted') order by created_at`, [itemIds]);
 }
 
-/** The reply Relay has ready for this person, if the conversation has moved on since it was written: the item it sits on. */
-export async function staleReply(ownerId: string, itemIds: string[]): Promise<string | null> {
-  const [items, drafts] = await Promise.all([itemsByIds(itemIds), draftsFor(itemIds)]);
-  const replies = drafts.filter((d) => d.kind === "reply");
-  if (!replies.length) return null;
-  const newest = await newestBetween((await Promise.all(items.map((it) => addressesOf(ownerId, it.counterpart_email)))).flat());
-  return replies.find((d) => draftStatus(d.version, newest) === "stale")?.item_id ?? null;
-}
-
 /**
  * The morning list as cards: everyone waiting on Alex, best first. The top `limit` come as cards (their ask, their newest
- * email, Relay's drafts in full with a status: ready, stale or no draft, and per draft what is wrong, what needs Alex and
+ * email, the drafts written in his chat in full with a status: ready, stale or no draft, and per draft what is wrong, what needs Alex and
  * what to check, summed up in one line); the rest
  * one line each, so nobody waiting drops out of view. Then the dropped emails and the people Alex is waiting on. Sized to
  * be read in one go.
@@ -128,14 +107,13 @@ export async function chatInbox(ownerId: string, limit = 15) {
     const replies = drafts.filter((d) => d.kind === "reply");
     const statuses = replies.map((d) => draftStatus(d.version, newest));
     const status = !replies.length ? "no draft" : statuses.includes("stale") ? "stale" : "ready";
-    const [checks, approved, files] = await Promise.all([checksFor(drafts.map((d) => d.draft_id)), approvedFor(drafts.map((d) => d.draft_id)), filesFor(drafts.map((d) => d.draft_id))]);
+    const [approved, files] = await Promise.all([approvedFor(drafts.map((d) => d.draft_id)), filesFor(drafts.map((d) => d.draft_id))]);
     const cards = drafts.map((d) => {
-      const c = checks.get(d.draft_id);
       return {
         draft_id: d.draft_id, version: d.version, kind: d.kind, from: d.from, to: d.to, cc: d.cc, subject: d.subject, body: clip(d.body, 2500),
-        // Three kinds of note on this exact version: wrong (the checker's, shown by the context, plus what code finds) blocks
-        // an "ok"; needs_you are the gaps only Alex can fill; check are figures it couldn't trace and its doubts.
-        checked: checks.has(d.draft_id), approved: approved.has(d.draft_id), files: files.get(d.draft_id) ?? [],
+        // Three kinds of note on this exact version, found by code: wrong blocks an "ok"; needs_you are the gaps only Alex can
+        // fill; check are things to look at (past dates).
+        approved: approved.has(d.draft_id), files: files.get(d.draft_id) ?? [],
         // A send that didn't go says so on the card, in plain words (10 Dec 2026: two failed sends went unnoticed).
         send: d.mail_state === "unknown" ? { status: "unknown", why: "Gmail didn't confirm whether it went: say \"check if it went\"" }
           : d.mail_state === "failed" ? { status: "failed", why: "Gmail refused it: say \"check if it went\" to put it back as a draft" }
@@ -143,9 +121,9 @@ export async function chatInbox(ownerId: string, limit = 15) {
           : d.scheduled?.at ? { status: "waiting", goes_at: d.scheduled.at } : null,
         wrong: [...(d.mail_state === "unknown" ? ["send unknown: Gmail didn't confirm whether it went"] : d.mail_state === "failed" ? ["send failed: Gmail refused it"]
           : d.failure?.reason && d.failure.reason !== "they_replied_first" ? [`send failed: ${sendProblemWords(d.failure.reason, (d.failure.detail ?? {}) as Record<string, unknown>)}`] : []),
-          ...draftFlags(d.body, d.version, now, files.get(d.draft_id)?.length ?? 0), ...(c?.must_fix ?? [])],
+          ...draftFlags(d.body, d.version, now, files.get(d.draft_id)?.length ?? 0)],
         needs_you: draftGaps(d.body).needsYou,
-        check: [...draftChecks(d.body, now), ...(c?.to_verify ?? [])],
+        check: draftChecks(d.body, now),
       };
     });
     const wrong = cards.reduce((n, c) => n + c.wrong.length, 0), needsYou = cards.reduce((n, c) => n + c.needs_you.length, 0);

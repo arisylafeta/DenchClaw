@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { julesChatUrl, julesReply, julesWords, looksLikeJulesReply, parseJulesWatch, type JulesMail } from "./relay-jules-core";
+import { julesReply, looksLikeJulesReply, parseJulesWatch, type JulesMail } from "./relay-jules-core";
 
 // Made-up notes in the shape the job writes.
 const CHAT = "11111111-2222-4333-8444-555555555555";
@@ -105,28 +105,3 @@ describe("looksLikeJulesReply", () => {
   });
 });
 
-describe("julesChatUrl", () => {
-  it("links a chat and nothing else", () => {
-    expect(julesChatUrl(CHAT)).toBe(`https://www.rebattery.io/operations/jules/${CHAT}`);
-    expect(julesChatUrl("x/../y")).toBeNull();
-    expect(julesChatUrl(null)).toBeNull();
-  });
-});
-
-describe("julesWords", () => {
-  const reply = (state: "added" | "read" | "unmatched" | "unread" | "skipped", files = false) => ({ state, conversation_id: null, files, checked_at: null });
-
-  it("has a chip and a line for each state", () => {
-    expect(julesWords(reply("added")).chip).toBe("Added by Jules");
-    expect(julesWords(reply("read")).chip).toBe("Read by Jules, not added");
-    expect(julesWords(reply("unmatched")).tone).toBe("amber");
-    expect(julesWords(reply("skipped")).chip).toBe("Not picked up by Jules");
-    expect(julesWords(reply("unread"), "40 min").line).toContain("last 40 min ago");
-    expect(julesWords(reply("unread")).line).not.toContain("last");
-  });
-
-  it("says files do not reach the listing, only when there are some", () => {
-    expect(julesWords(reply("read", true)).line).toContain("photos have to be added to the listing by hand");
-    expect(julesWords(reply("read")).line).not.toContain("photos");
-  });
-});

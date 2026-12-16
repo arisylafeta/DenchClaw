@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  alexFill, applyFills, askKwh, askSentences, fillValue, fitLabel, fitTier, isUk, MARGIN, packKwhs, mergeFills, missingFill, parseFills, pennyCardFor,
-  priceFor, priceGapMarker, priceGapRef, priceGaps, rankFits, readAsk, sameFills, shellOnly, tidyModel, unfilledGaps, yearFrom,
-  type Fx, type PennyCard, type RankedFit,
-} from "./relay-price-core";
+import { applyFills, askKwh, askSentences, fitLabel, fitTier, isUk, MARGIN, packKwhs, missingFill, parseFills, pennyCardFor, priceFor, priceGapRef, priceGaps, rankFits, readAsk, sameFills, shellOnly, tidyModel, unfilledGaps, yearFrom, type Fx, type PennyCard, type RankedFit } from "./relay-price-core";
 import type { PriceFill, StockFit } from "./relay-price-types";
 import { PACK_FAMILIES } from "./match/pack-families";
 
@@ -106,36 +102,16 @@ describe("priceFor", () => {
 describe("Alex's fills", () => {
   const relay = priceFor(fit(), { ...OPTS, penny: { ...ID3_CARD, confidence: "Medium" } });
 
-  it("marks his value and checks it again against cost and Penny", () => {
-    const below = alexFill(relay, 4000);
-    expect(below).toMatchObject({ value: 4000, by: "alex" });
-    expect(below.warnings).toEqual(["£4,000 is below cost (£4,500).", "£4,000 is above Penny's patient price (£2,000)."]);
-    expect(alexFill(relay, null)).toMatchObject({ value: null, warnings: [] });
-  });
-
-  it("keeps his fills through a re-price", () => {
-    const mine = alexFill(relay, 4800);
-    const fresh = [{ ...relay, value: 5100 }, missingFill("market:x", "Volkswagen ID.3 58 kWh", false)];
-    expect(mergeFills([mine], fresh).map((f) => [f.key, f.value, f.by])).toEqual([["stock:sto_1", 4800, "alex"], ["market:x", null, "relay"]]);
-    expect(mergeFills([alexFill(missingFill("stock:gone", "x", false), 900)], []).map((f) => f.key)).toEqual(["stock:gone"]);
-  });
-
   it("reads stored fills and drops what is malformed", () => {
     expect(parseFills([relay, { key: "nope" }, { ...relay }, "x", { key: "market:a", value: 12.4, by: "alex" }])).toEqual([
       relay, { key: "market:a", label: "", value: 12, basis: "collected", working: [], warnings: [], needsDeliveryQuote: false, by: "alex", floor: null, pennyRange: null },
     ]);
     expect(parseFills(null)).toEqual([]);
   });
-
-  it("takes whole pounds only", () => {
-    expect(fillValue(4500)).toEqual({ value: 4500 });
-    expect(fillValue("£4,500")).toEqual({ value: 4500 });
-    expect(fillValue(null)).toEqual({ value: null });
-    for (const bad of [0, -5, 12.5, "abc", 20_000_000, undefined]) expect(fillValue(bad)).toHaveProperty("error");
-  });
 });
 
 describe("price gaps", () => {
+  const priceGapMarker = (g: { key: string; label: string }) => `[BLANK: price for ${g.label.replace(/[[\]()]/g, " ").replace(/\s+/g, " ").trim()} (ref ${g.key})]`;
   const marker = priceGapMarker({ key: "stock:sto_9b1f-4a", label: "Volkswagen ID.3 62 kWh, 2020" });
   const body = `Hi Ben,\n\nWe have an ID.3 pack at ${marker}, collected. A newer one is ${priceGapMarker({ key: "market:e3ff", label: "VW ID.3 (58 kWh)" })}.\nCan you do [BLANK: which day]?\n\nAlex`;
   const fill = (key: string, value: number | null): PriceFill => ({ ...missingFill(key, "", false), value });

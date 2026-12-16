@@ -74,8 +74,6 @@ export function pennyRange(card: PennyCard | null): { low: number; expected: num
 /** Penny confidences good enough to warn on a price outside the card's range. */
 const TRUSTED_PENNY = new Set(["medium", "high"]);
 
-const VALUE_WARNING = /is below cost|Penny's (quick|patient) price/;
-
 /** What a value says against cost and Penny's range. Shown, never blocking. */
 export function valueWarnings(value: number | null, floor: number | null | undefined, range: { low: number; high: number } | null | undefined): string[] {
   if (value == null) return [];
@@ -138,11 +136,6 @@ export function priceFor(fit: StockFit, { penny, fx, now, askedDelivered }: Pric
   };
 }
 
-/** Alex's own value on a fill: his, with the value warnings worked out again for it. Null clears it (the gap reopens). */
-export function alexFill(fill: PriceFill, value: number | null): PriceFill {
-  return { ...fill, value, by: "alex", warnings: [...fill.warnings.filter((w) => !VALUE_WARNING.test(w)), ...valueWarnings(value, fill.floor, fill.pennyRange)] };
-}
-
 /** A fill for a price gap Relay has no stock for (the stock went, or the key is unknown): an open gap, saying why. */
 export function missingFill(key: string, label: string, askedDelivered: boolean): PriceFill {
   return {
@@ -171,27 +164,11 @@ export function parseFills(raw: unknown): PriceFill[] {
   return out;
 }
 
-/** The largest price Alex can type, in whole pounds. */
-export const MAX_FILL_GBP = 10_000_000;
-/** A value Alex sends for a fill: whole pounds from 1, or null to clear it. */
-export function fillValue(raw: unknown): { value: number | null } | { error: string } {
-  if (raw === null) return { value: null };
-  const n = typeof raw === "string" && /^\s*£?\s*[\d,]+\s*$/.test(raw) ? Number(raw.replace(/[£,\s]/g, "")) : raw;
-  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > MAX_FILL_GBP) return { error: "The price must be whole pounds, from £1." };
-  return { value: n };
-}
-
 // ---------- price gaps in a draft ----------
 
 /** A stock key in a marker: "stock:sto_…" or "market:<listing id>". */
 const REF_KEY = /^(stock|market):[\w.:-]{1,120}$/;
 const REF = /\(ref ((?:stock|market):[\w.:-]{1,120})\)/;
-
-/** The gap marker a writer puts where a price goes: [BLANK: price for <label> (ref <key>)]. */
-export function priceGapMarker(fit: Pick<StockFit, "key" | "label">): string {
-  const label = fit.label.replace(/[[\]()]/g, " ").replace(/\s+/g, " ").trim();
-  return `[BLANK: price for ${label} (ref ${fit.key})]`;
-}
 
 /** The stock key a price gap names, from the whole marker or its label; null for any other gap. */
 export function priceGapRef(markerText: string): string | null {

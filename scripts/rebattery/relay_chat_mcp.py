@@ -3,20 +3,58 @@
 
 Registered in Alex's Claude Code settings (/root/.claude-alex/.claude.json, user scope), so every Claude Code chat on this
 machine can ask Relay who is waiting, read one email or person in full, and use Relay's look-ups (prices, call times,
-marketplace, CRM), and act on his word: approve ("ok"), edit, leave out, done, snooze, send, send later and stop. Reading
-tools POST to the CRM's /api/relay/internal/chat/tools/<tool>, acting tools to /api/relay/internal/chat/act/<tool>, with the
-internal secret (read from its 0600 file). Sending only sends drafts Alex approved on the version they still have, through
-Relay's own send and its checks, held two minutes; Alex's Claude settings ask before relay_send, relay_schedule and
-relay_stop run. The desk's own server is relay_desk_mcp.py.
+marketplace, CRM), and act on his word: write the email (the chat writes every email itself), approve ("ok"), leave out,
+done, snooze, send, send later and stop. Reading tools POST to the CRM's /api/relay/internal/chat/tools/<tool>, acting
+tools to /api/relay/internal/chat/act/<tool>, with the internal secret (read from its 0600 file, never from the
+environment or argv). Sending only sends drafts Alex approved on the version they still have, through Relay's own send and
+its checks, held two minutes; Alex's Claude settings ask before relay_send, relay_schedule and relay_stop run.
+Speaks newline-delimited JSON-RPC 2.0 (MCP stdio): initialize, notifications/initialized, ping, tools/list, tools/call.
 """
 from __future__ import annotations
 
+import json
+import os
 import sys
-from typing import Any
+import urllib.error
+import urllib.request
+from typing import Any, Callable
 
-from relay_desk_mcp import CRM_URL, TOOLS as DESK_TOOLS, Server, _S, _schema, http_post, read_secret
+CRM_URL = os.environ.get("RELAY_CRM_URL", "http://127.0.0.1:3100").rstrip("/")
+SECRET_FILE = os.environ.get("RELAY_INTERNAL_SECRET_FILE", "/root/.hermes/workspace/secrets/relay-internal.secret")
+PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+TOOL_TIMEOUT = 150
+SERVER_INFO = {"name": "relay", "version": "2.0.0"}
 
-SHARED = ("relay_threads", "relay_call_slots", "crm_query", "marketplace_account", "marketplace_listings", "marketplace_deal", "penny_price")
+_S = {"type": "string"}
+
+
+def _schema(props: dict, required: list[str] | None = None) -> dict:
+    return {"type": "object", "properties": props, "required": required or [], "additionalProperties": False}
+
+
+LOOKUPS: list[dict[str, Any]] = [
+    {"name": "relay_threads", "description": "Alex's Relay threads with a person (email address, name or company), the one about the same thing first: their newest email "
+     "on each, and the reply waiting there with its version. Read only.",
+     "inputSchema": _schema({"person": _S, "about": {**_S, "description": "Words it is about: the pack, a stock tag."}}, ["person"]), "annotations": {"readOnlyHint": True}},
+    {"name": "crm_query", "description": "Read the CRM database (Postgres): ONE statement starting with SELECT or WITH, read only, 10 second limit, at most 200 rows. "
+     "Useful tables: crm_people, crm_companies, crm_bulk_listings (deals), crm_stock_opportunities (supplier stock), mail_message, whatsapp_message, crm_price_cards.",
+     "inputSchema": _schema({"sql": _S}, ["sql"]), "annotations": {"readOnlyHint": True}},
+    {"name": "marketplace_account", "description": "Their account on the ReBattery marketplace, by email: signed up when, accounts, listings, deals, offers. Read only.",
+     "inputSchema": _schema({"email": _S}, ["email"]), "annotations": {"readOnlyHint": True}},
+    {"name": "marketplace_listings", "description": "Published marketplace listings whose title has every word of the query (make, model, kWh), with price and seller. Read only.",
+     "inputSchema": _schema({"query": _S, "limit": {"type": "number"}}), "annotations": {"readOnlyHint": True}},
+    {"name": "marketplace_deal", "description": "One marketplace listing or deal by its id. Read only.",
+     "inputSchema": _schema({"id": _S}, ["id"]), "annotations": {"readOnlyHint": True}},
+    {"name": "penny_price", "description": "Penny's price card for a battery (quick, expected and patient £/kWh, confidence). Read only.",
+     "inputSchema": _schema({"battery": _S}, ["battery"]), "annotations": {"readOnlyHint": True}},
+    {"name": "relay_call_slots", "description": "Two times to offer for a call, picked by Alex's rules (UK afternoons 12:00-18:00, mornings only for Asia, "
+     "30 minutes clear of other events, Tue-Thu first, a very busy Tuesday after Wed/Thu, Mon/Fri otherwise, within their working hours). "
+     "Pass his calendar's timed events from now to two weeks ahead as busy. Read only.",
+     "inputSchema": _schema({"busy": {"type": "array", "items": _schema({"start": {**_S, "description": "ISO date-time"}, "end": {**_S, "description": "ISO date-time"}}, ["start", "end"])},
+                             "their_timezone": {**_S, "description": "Their IANA time zone, e.g. America/Toronto, when known."},
+                             "minutes": {"type": "integer", "description": "Call length, default 30."}}, ["busy"]), "annotations": {"readOnlyHint": True}},
+]
+
 READ = {"readOnlyHint": True}
 CHANGE = {"readOnlyHint": False, "destructiveHint": False}
 SENDS = {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True}
@@ -29,24 +67,20 @@ ACT_TOOLS: list[dict[str, Any]] = [
      "\"ok anyway\". Any later change drops the approval. Nothing is sent.",
      "inputSchema": _schema({"item_id": _ITEM, "anyway": {"type": "string", "description": "Only when Alex says \"ok anyway\": his words."}, "dry_run": _DRY}, ["item_id"]), "annotations": CHANGE},
     {"name": "relay_unapprove", "description": "Takes back an approval on an email.", "inputSchema": _schema({"item_id": _ITEM}, ["item_id"]), "annotations": CHANGE},
-    {"name": "relay_edit", "description": "Changes a draft as Alex asks. replace {from, to} with draft_id swaps his exact words in (no AI). instruction hands "
-     "his request to Relay's writer (Opus), which changes the drafts in place; the checker then reads them again and the new drafts come back. Either "
-     "way the approval drops: show him the result and ask for \"ok\" again. Nothing is sent.",
-     "inputSchema": _schema({"item_id": _ITEM, "draft_id": _S, "replace": {"type": "object", "properties": {"from": _S, "to": _S}},
-                             "instruction": _S, "dry_run": _DRY}, ["item_id"]), "annotations": CHANGE},
     {"name": "relay_from", "description": "Changes who a draft goes from: from is alex, buy, supply or hello (or the address). Defaults to the email's "
      "reply; draft_id for another draft. Uses Relay's own switch: the sign-off changes with it (\"The ReBattery team\" for buy@ and supply@), and it "
      "is refused while a send is waiting. The approval drops: show it and ask for ok again. Nothing is sent.",
      "inputSchema": _schema({"item_id": _ITEM, "from": _S, "draft_id": _S, "dry_run": _DRY}, ["item_id", "from"]), "annotations": CHANGE},
-    {"name": "relay_write", "description": "Saves the reply you wrote with Alex as Relay's reply to this email (alex_words true only when he wrote out or "
-     "pasted the email himself, never for a gist you wrote up). Needs read_token from relay_email: read the thread first. Replaces the old reply "
-     "(Undo keeps it). Plain text; bold and markdown are removed. from: alex, buy, supply or hello (default: as the reply is now). Same checks as "
-     "Relay's writer (buyer/supplier details, prices). The approval drops: show it and ask for ok. Nothing is sent.",
-     "inputSchema": _schema({"item_id": _ITEM, "read_token": _S, "body": _S, "subject": _S, "from": _S, "alex_words": {"type": "boolean"}, "dry_run": _DRY},
+    {"name": "relay_write", "description": "Saves the email you wrote with Alex: the reply to this email, or with draft_id one of the emails "
+     "that go with it, rewritten whole (alex_words true only when he wrote out or pasted the email himself, never for a gist you wrote up). Needs "
+     "read_token from relay_email: read the thread first. Replaces the old text (Undo keeps it). Plain text; bold and markdown are removed. from: "
+     "alex, buy, supply or hello (default: as the reply is now; for another draft use relay_from). Checked for buyer/supplier details and prices. "
+     "The approval drops: show it and ask for ok. Nothing is sent.",
+     "inputSchema": _schema({"item_id": _ITEM, "read_token": _S, "body": _S, "subject": _S, "draft_id": _S, "from": _S, "alex_words": {"type": "boolean"}, "dry_run": _DRY},
                            ["item_id", "read_token", "body"]), "annotations": CHANGE},
     {"name": "relay_add_email", "description": "Adds an email that goes with this one (to a supplier, partner or anyone else), written in the chat: "
      "to, to_kind (buyer, supplier or other), subject, body, on_thread (reply on their thread with Alex) and send_mode (with_reply by default). "
-     "Needs read_token from relay_email. from: alex, buy, supply or hello (default: the reply's sender). Same checks as Relay's writer. Nothing is sent.",
+     "Needs read_token from relay_email. from: alex, buy, supply or hello (default: the reply's sender). Checked for buyer/supplier details. Nothing is sent.",
      "inputSchema": _schema({"item_id": _ITEM, "read_token": _S, "to": _S, "to_kind": _S, "subject": _S, "body": _S, "on_thread": {"type": "boolean"}, "send_mode": _S,
                              "send_at": _S, "why": _S, "from": _S, "alex_words": {"type": "boolean"}, "dry_run": _DRY}, ["item_id", "read_token", "to", "subject", "body"]), "annotations": CHANGE},
     {"name": "relay_attach", "description": "Attaches a file to a draft, from relay_files (message_id and file). A file someone sent us that goes to "
@@ -89,12 +123,12 @@ ACT_ROUTE = ACT_NAMES | {"relay_sent"}
 
 TOOLS: list[dict[str, Any]] = [
     {"name": "relay_inbox", "description": "Alex's morning list from Relay, as cards: everyone waiting on a reply, most urgent first. The top ones "
-     "(default 15) come as cards: their ask and newest email, Relay's drafts in full (the reply and the emails that go with it, each with draft_id "
-     "and version), a status (ready, stale: the conversation moved on since it was drafted, or no draft), a one-line summary ('2 wrong · 1 needs you'), and per draft what is wrong, "
+     "(default 15) come as cards: their ask and newest email, the drafts written in the chat in full (the reply and the emails that go with it, each with draft_id "
+     "and version), a status (ready, stale: the conversation moved on since it was written, or no draft: write one), a one-line summary ('2 wrong · 1 needs you'), and per draft what is wrong, "
      "what needs Alex (gaps) and what to check. Then everyone else waiting, one line each (also_waiting: never leave them out), emails that aged out while they still waited "
      "(dropped), and the people Alex is waiting on (waiting_on_them). Start here for 'what emails do I need to reply to'. Read only.",
      "inputSchema": _schema({"limit": {"type": "integer", "description": "Cards in full, default 15, at most 40."}}), "annotations": READ},
-    {"name": "relay_email", "description": "One email in full by item_id (from relay_inbox or relay_person): the whole thread cleaned, Relay's drafts with "
+    {"name": "relay_email", "description": "One email in full by item_id (from relay_inbox or relay_person): the whole thread cleaned, the drafts with "
      "versions, the stock that fits with Relay's prices, their other waiting emails, related threads with suppliers, and Alex's rules. Read it before "
      "writing any reply: its read_token is what relay_write and relay_add_email need. Read only.",
      "inputSchema": _schema({"item_id": _S}, ["item_id"]), "annotations": READ},
@@ -110,7 +144,7 @@ TOOLS: list[dict[str, Any]] = [
      "every saved match (item, where, why it fits, how much it covers, price, status). Use it when Alex names a code. Read only: the "
      "fresh check runs when the want is opened on the Demand page.",
      "inputSchema": _schema({"ref": {**_S, "description": "The want's code, like W-7f3a."}}, ["ref"]), "annotations": READ},
-    *[t for t in DESK_TOOLS if t["name"] in SHARED],
+    *LOOKUPS,
     {"name": "relay_voice", "description": "Before writing or rewriting any email for Alex: how he writes, for this email. His voice guide, how he "
      "handles this kind of email, his real replies to similar emails, his last emails to this person, how he edits Claude's drafts (draft vs "
      "what he sent), his great-emails portfolio and his lessons, plus the email rules. Follow them; his own emails come first. Read only.",
@@ -122,13 +156,32 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
-class ChatServer(Server):
-    """The desk's JSON-RPC handling, with the chat's tools and endpoint: no email at hand and no desk run."""
+def read_secret(path: str = SECRET_FILE) -> str:
+    with open(path, encoding="utf-8") as handle:
+        return handle.read().strip()
+
+
+def http_post(url: str, body: dict, secret: str, timeout: int = TOOL_TIMEOUT) -> tuple[int, dict]:
+    """POST JSON with the internal secret; the status and the JSON answer (an error answer is JSON too)."""
+    request = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                     headers={"content-type": "application/json", "authorization": f"Bearer {secret}"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status, json.loads(response.read() or b"{}")
+    except urllib.error.HTTPError as error:
+        try:
+            return error.code, json.loads(error.read() or b"{}")
+        except ValueError:
+            return error.code, {"error": f"The CRM answered {error.code}."}
+
+
+class ChatServer:
+    """The JSON-RPC handling, apart from stdio so it can be tested. post: (url, body) -> (status, json)."""
 
     tools = TOOLS
 
-    def __init__(self, post, crm_url: str = CRM_URL):
-        super().__init__("", "", False, post, crm_url)
+    def __init__(self, post: Callable[[str, dict], tuple[int, dict]], crm_url: str = CRM_URL):
+        self.post, self.crm_url = post, crm_url
 
     def call_tool(self, name: str, args: Any) -> dict:
         if name not in {t["name"] for t in self.tools}:
@@ -141,6 +194,43 @@ class ChatServer(Server):
         if status == 200 and isinstance(answer.get("text"), str):
             return {"content": [{"type": "text", "text": answer["text"]}], "isError": False}
         return {"content": [{"type": "text", "text": str(answer.get("error") or f"Relay answered {status}.")}], "isError": True}
+
+    def handle(self, message: Any) -> dict | None:
+        """One JSON-RPC message in; the response, or None for a notification."""
+        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
+            return {"jsonrpc": "2.0", "id": message.get("id") if isinstance(message, dict) else None,
+                    "error": {"code": -32600, "message": "Invalid request"}}
+        method, params, has_id = message["method"], message.get("params") or {}, "id" in message
+        if not has_id:
+            return None  # notifications/initialized, notifications/cancelled: nothing to answer
+        reply = lambda result: {"jsonrpc": "2.0", "id": message["id"], "result": result}  # noqa: E731
+        if method == "initialize":
+            asked = params.get("protocolVersion") if isinstance(params, dict) else None
+            return reply({"protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
+                          "capabilities": {"tools": {"listChanged": False}}, "serverInfo": SERVER_INFO})
+        if method == "ping":
+            return reply({})
+        if method == "tools/list":
+            return reply({"tools": self.tools})
+        if method == "tools/call":
+            if not isinstance(params, dict) or not isinstance(params.get("name"), str):
+                return {"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32602, "message": "tools/call needs a name"}}
+            return reply(self.call_tool(params["name"], params.get("arguments") or {}))
+        return {"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32601, "message": f"Method not found: {method}"}}
+
+    def serve(self, stdin=sys.stdin, stdout=sys.stdout) -> None:
+        for line in stdin:
+            if not line.strip():
+                continue
+            try:
+                message = json.loads(line)
+            except ValueError:
+                response: dict | None = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+            else:
+                response = self.handle(message)
+            if response is not None:
+                stdout.write(json.dumps(response) + "\n")
+                stdout.flush()
 
 
 def main() -> int:

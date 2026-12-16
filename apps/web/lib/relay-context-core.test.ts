@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { callBefore,
-  buildPack, callFromNote, callsText, callsWith, chatText, contactSince, crmText, day, dealsText, earlierEmails, filesText, knownBackground, marketText, NO_PACK, othersOnThread, ownText,
-  activityText, sentBy, sinceFrom, sound, stripQuoted, type PackCall, type PackChat, type PackInput, type PackMarket, type PackMessage,
-} from "./relay-context-core";
+import { buildPack, callFromNote, callsText, callsWith, chatText, contactSince, crmText, day, dealsText, earlierEmails, filesText, marketText, NO_PACK, othersOnThread, ownText, activityText, sentBy, sinceFrom, sound, stripQuoted, type PackCall, type PackChat, type PackInput, type PackMarket, type PackMessage } from "./relay-context-core";
 
 const mail = (id: string, over: Partial<PackMessage> = {}): PackMessage => ({
   id, rfc_message_id: `<${id}@mail>`, direction: "inbound", from_email: "dave@acme.com", to_emails: ["alex@rebattery.io"], subject: `Subject ${id}`,
@@ -176,20 +173,6 @@ describe("sound", () => {
   it("drops half of a cut emoji and control characters, and keeps whole emoji, tabs and line breaks", () => {
     expect(sound("ok 🔋".slice(0, 4))).toBe("ok ");
     expect(sound("\uDD0B then 🔋\tand\nmore\u001B[0m\u0007")).toBe(" then 🔋\tand\nmore [0m ");
-  });
-});
-
-describe("knownBackground", () => {
-  it("counts what they sent and what was written to them, not internal records or other people's emails", () => {
-    const background = [
-      { label: "Earlier emails", text: "we offered 900" }, { label: "Company emails", text: "colleague said 700" }, { label: "CRM record", text: "another buyer pays 1,200" },
-      { label: "Their other deals", text: "40 packs" }, { label: "Attachments", text: "| Total 10.740,00" }, null, { label: "Attachments" },
-      { label: "Calls", text: "| budget £2,000" }, { label: "Company calls", text: "| £300" }, { label: "WhatsApp", text: "Them: £650 each" }, { label: "Marketplace account", text: "Deals: 2 open." },
-      { label: "Contact since", text: "call with them on 20 Oct 2026" },
-    ];
-    expect(knownBackground(background)).toBe("we offered 900\n| Total 10.740,00\nThem: £650 each");
-    expect(knownBackground(null)).toBe("");
-    expect(knownBackground("Attachments")).toBe("");
   });
 });
 
@@ -513,17 +496,3 @@ describe("buildPack", () => {
   });
 });
 
-describe("callBefore", () => {
-  const call = (id: string, at: string, people: string[]) => ({ id, title: id, at, people, summary: "", unheard: [] });
-  const calls = [call("old", "2026-08-01T10:00:00Z", ["alex@rebattery.io", "hidde@modual.ch"]),
-    call("same-day", "2026-09-29T14:00:00Z", ["alex@rebattery.io", "hidde@modual.ch"]),
-    call("colleague", "2026-09-20T09:00:00Z", ["alex@rebattery.io", "eva@modual.ch"])];
-  it("finds the call with them in the 30 days before the email, the person before the company", () => {
-    expect(callBefore(calls, "hidde@modual.ch", "modual.ch", "2026-09-29T15:00:00Z")?.id).toBe("same-day");
-    expect(callBefore(calls, "anna@modual.ch", "modual.ch", "2026-09-29T15:00:00Z")?.id).toBe("same-day");
-  });
-  it("finds nothing outside the window or with no company match", () => {
-    expect(callBefore(calls, "hidde@modual.ch", "modual.ch", "2026-12-01T10:00:00Z")).toBeNull();
-    expect(callBefore(calls, "bob@gmail.com", null, "2026-09-29T15:00:00Z")).toBeNull();
-  });
-});

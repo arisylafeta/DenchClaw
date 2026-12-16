@@ -319,15 +319,6 @@ export function callsWith(calls: PackCall[], counterpart: string, domain: string
   };
 }
 
-/** The newest call with them (or, failing that, their company) in the days before an email: Alex, 15 Nov, an email
- * that follows a call is a new lead marked "after your call" when no deal exists yet. */
-export function callBefore(calls: PackCall[], counterpart: string, domain: string | null, at: string, days = 30): PackCall | null {
-  const end = moment(at).getTime() + 12 * 3_600_000, start = moment(at).getTime() - days * 86_400_000;
-  const near = (c: PackCall) => { const t = moment(c.at).getTime(); return t >= start && t <= end; };
-  const { person, company } = callsWith(calls, counterpart, domain);
-  return person.find(near) ?? company.find(near) ?? null;
-}
-
 /** The newest calls' notes on lines starting with "| " (a note-taker's text, never a heading or an instruction), then
  * the dates of a few older ones. A figure the transcript does not hold is named as not to be stated. */
 export function callsText(calls: PackCall[], chars = CALL_CHARS): string {
@@ -427,17 +418,6 @@ export function sinceFrom(background: unknown): string[] {
   if (!Array.isArray(background)) return [];
   const found = (background as Partial<PackSource>[]).find((b) => b && b.label === CONTACT_SINCE && typeof b.text === "string");
   return found?.text ? found.text.split("\n").filter(Boolean) : [];
-}
-
-// What they told us or sent us themselves, and what we wrote to them. Internal records, other people's emails and a
-// note-taker's summary of a call can hold someone else's numbers or a wrong one, so a figure found only there is still
-// flagged before sending.
-const THEIR_OWN = new Set(["Earlier emails", "WhatsApp", "Attachments"]);
-
-/** The part of a draft's stored background its figures are checked against. */
-export function knownBackground(background: unknown): string {
-  if (!Array.isArray(background)) return "";
-  return (background as Partial<PackSource>[]).filter((b) => b && typeof b.text === "string" && THEIR_OWN.has(b.label ?? "")).map((b) => b.text).join("\n");
 }
 
 /** The background block for the prompt, the same text as labelled sources (what a draft's facts may come from), and one

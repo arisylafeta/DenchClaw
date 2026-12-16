@@ -75,22 +75,3 @@ export function julesReply(mail: JulesMail, watch: JulesWatch | null, checkedAt:
   // In none of the lists: not read yet when it came in after the job's last read, passed over when before.
   return looksLikeJulesReply(mail) ? found(mail.unread ? "unread" : "skipped", null) : null;
 }
-
-/** The chat's page in the marketplace's operations pages. */
-export function julesChatUrl(conversationId: string | null | undefined): string | null {
-  return conversationId && UUID.test(conversationId) ? `https://www.rebattery.io/operations/jules/${conversationId}` : null;
-}
-
-export type JulesWords = { chip: string; tone: "ok" | "amber" | "grey"; line: string };
-
-/** How a row says it. `ago` is how long since the job last ran, as the rows write it ("40 min"). */
-export function julesWords(reply: JulesReply, ago = ""): JulesWords {
-  const files = reply.files ? " It has files attached: Jules does not open them, so photos have to be added to the listing by hand." : "";
-  switch (reply.state) {
-    case "added": return { chip: "Added by Jules", tone: "ok", line: `Jules read this and took it in: what they wrote is on their listing, or their follow-ups are stopped if they asked for that. Reply only if they ask something else.${files}` };
-    case "read": return { chip: "Read by Jules, not added", tone: "amber", line: `Jules read this and found nothing it could add by itself, like a question or an answer that is not clear. It needs a person.${files}` };
-    case "unmatched": return { chip: "Jules could not place it", tone: "amber", line: `Jules could not tell which chat this belongs to, so nothing was added. It needs a person.${files}` };
-    case "skipped": return { chip: "Not picked up by Jules", tone: "amber", line: `This answers a Jules email, but Jules passed over it, most likely because that chat has no follow-up open any more. Nothing was added. It needs a person.${files}` };
-    default: return { chip: "Not read by Jules yet", tone: "grey", line: `Jules reads replies once an hour${ago ? `, last ${ago} ago` : ""}. This one came in after that.${files}` };
-  }
-}
