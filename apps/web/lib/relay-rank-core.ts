@@ -126,13 +126,18 @@ const LOW_STAKE = new Set(["ack", "decline"]);
 /** Their email is itself a chase, whatever else it is about: "did you receive the NDA yet?" (Sedgwick, Lime, 30 Nov 2026,
  * ranked 60th of 67 while he waited), "any update on…", "just following up". Read from the top of their latest email. */
 export const CHASE_TEXT = /\b(did you (get|receive|see|manage|have a chance)|have you (had a chance|received|seen|managed)|any (updates?|news|word|progress)\b|just (checking|following up|chasing|wanted to follow up)|following up on|(gentle|friendly|quick) reminder|circling back|bumping this)/i;
+/** Who can make a buying decision: a buyer, or someone the CRM can't place yet. */
+const READY_SIDE = new Set(["buyer", ""]);
 /** A buying decision in their latest email: "we will go for the one that has been tested" (Wedd, 8 Dec 2026, ranked 20th
  * as "documents"), "go ahead", "please send the invoice", "we confirm the order". Read from the buyer side only. */
-export const READY_TEXT = /\b(we(?:'ll| will| would like to| want to)? (?:take (?:it|them|both|all|one|this|that|these|those|\d+|the (?!time|opportunity|liberty)\w+)|go for (?:it|them|the|this|that|both|all|one)|go ahead with (?:it|the|this|that|our))\b|(?:please|you can|happy to|let'?s) go ahead\b|(?:please )?(?:send|issue) (?:us |me )?(?:the |an |your )?(?:invoice|pro-?forma)|confirm (?:the |our |this )?order|ready to (?:buy|order|purchase|proceed)|(?:place|placing) (?:an |the |our )?order)/i;
-/** Money moving, in their email or the scan's headline: "Release £306 payout", "here's the PoP" for a deposit. */
+export const READY_TEXT = /\b(?:we(?:'ll| will| would like to| want to| are happy to) (?:take (?:it|them|both|all of them|this one|that one|the one\b|\d+ (?:packs?|units?|modules?|batter(?:y|ies))|the (?:\w+ )?(?:packs?|units?|modules?|batter(?:y|ies)|lot|offer)\b(?! (?:on|to|back|away|off)\b))|go for (?:it\b|them\b|both\b|this one|that one|the one\b|the (?:\w+ )?(?:packs?|units?|modules?|batter(?:y|ies)|lot|offer|option)\b)|go ahead with (?:it\b|the (?:order|purchase|sale)|this one|that one|our order))|(?:please|you can|happy to|let'?s) go ahead\b|please (?:send|issue) (?:us |me )?(?:the |an |your )?(?:invoice|pro-?forma)|we (?:hereby )?confirm (?:the |our |this )?(?:order|purchase)\b(?! (?:number|status|ref|reference|has|was|is)\b)|(?:we are|we're|i am|i'm) ready to (?:buy|order|purchase|proceed)|we(?:'d| would) like to (?:place an order|buy|purchase|order)\b)/i;
+/** Money moving, in their email or the scan's headline: "Release £306 payout", "here's the PoP" for a deposit. Read for the
+ * trading side only (buyers and sellers): it adds stake, and never on its own lifts a thanks out of low stake. */
 export const MONEY_TEXT = /\b(payouts?|deposits?|payments?|paid|invoices?|invoiced|proof of payment|refunds?|remittance)\b/i;
 /** A question or request: an "ack" holding one still needs an answer. */
-export const ASK_TEXT = /\?|\b(?:could|can|would|will) you\b|\bwould it be possible\b|\bplease (?:send|confirm|advise|share|check|provide)\b/i;
+export const ASK_TEXT = /\?|\b(?:could|can|would|will) you\b|\bwould it be possible\b|\bplease\b(?! find)/i;
+/** The scan's headline names something Alex must do with the money: "Release £306 payout", "Confirm receipt of … deposit". */
+export const ACTION_HEADLINE = /\b(?:release|confirm receipt)\b/i;
 const NOISE_TYPES = new Set(["admin"]);
 /** Long-standing: this many emails from them, the first at least this many days ago. */
 const LONG_EMAILS = 5;
@@ -337,7 +342,9 @@ export function signalsOf(group: RankItem[], now = new Date()): RankSignals {
   const automated = group.every((i) => isAutomated(i.email));
   // Their own words: the top of their latest email, as for a chase; money also from the scan's headline.
   const top = (i: RankItem) => i.text.slice(0, 600);
-  const money = (i: RankItem) => MONEY_TEXT.test(`${i.headline}\n${top(i)}`);
+  const money = (i: RankItem) => LEAD_TYPES.has(i.contactType ?? "") && MONEY_TEXT.test(`${i.headline}\n${top(i)}`);
+  // A thanks stays low unless it also asks for something, in their words or as the action in the scan's headline.
+  const asks = (i: RankItem) => ASK_TEXT.test(top(i)) || ACTION_HEADLINE.test(i.headline);
   return {
     promiseOverdue: group.some((i) => i.priority === "overdue"),
     nobodyReplied: group.some((i) => !!i.overdueSince),
@@ -346,7 +353,7 @@ export function signalsOf(group: RankItem[], now = new Date()): RankSignals {
     newLead,
     contactType: type,
     buyerAsk: group.some((i) => BUYER_ASK.has(i.situation ?? "") || (i.situation === "documents" && DOC_ASKERS.has(i.contactType ?? ""))),
-    readyToBuy: group.some((i) => i.contactType !== "supplier" && READY_TEXT.test(top(i))),
+    readyToBuy: group.some((i) => READY_SIDE.has(i.contactType ?? "") && READY_TEXT.test(top(i))),
     money: group.some(money),
     // A partner signing up (a recycler onboarding: Sebastian, Revomet, 44 d) has as much at stake as a seller asking to list.
     sellerOffer: group.some((i) => (i.contactType === "supplier" && SELLER_OFFER.has(i.situation ?? "")) || (i.contactType === "partner" && i.situation === "listing")),
@@ -362,8 +369,8 @@ export function signalsOf(group: RankItem[], now = new Date()): RankSignals {
     admin: group.every((i) => NOISE_TYPES.has(i.contactType ?? "") || i.situation === "admin"),
     otherTab: group.every((i) => i.tab === "other"),
     // An email the scan marked urgent is never "just a thanks", whatever its situation says (Helmuth, 4 Dec 2026), nor one
-    // about money or holding a question ("Confirm receipt of Mike's deposit proof of payment", 24 d at -14).
-    lowStake: group.every((i) => LOW_STAKE.has(i.situation ?? "") && !money(i) && !ASK_TEXT.test(top(i))) && !group.some((i) => i.priority === "urgent"),
+    // that asks for something ("Confirm receipt of Mike's deposit proof of payment", 24 d at -14). "Thanks, payment received" is.
+    lowStake: group.every((i) => LOW_STAKE.has(i.situation ?? "") && !asks(i)) && !group.some((i) => i.priority === "urgent"),
   };
 }
 
@@ -416,7 +423,7 @@ export function scoreSignals(s: RankSignals, now = new Date()): RankScore {
 
   const band = BANDS.find(([, min]) => score >= min)?.[0] ?? "later";
   // Noise never shows a cue; a draft is the most useful one only once the money and the promise are shown.
-  const order = ["Overdue: nobody replied", "Promise overdue", "Ready to buy", "Money", "Draft ready", "Live deal", "Returning", "New ", "Chased", "Lot ", "Seller offer", "Buyer ask", "Deadline"];
+  const order = ["Overdue: nobody replied", "Promise overdue", "Ready to buy", "Draft ready", "Live deal", "Money", "Returning", "New ", "Chased", "Lot ", "Seller offer", "Buyer ask", "Deadline"];
   const tag = noise ? null : order.map((p) => tags.find((t) => t.startsWith(p))).find(Boolean) ?? null;
   return { score, band, tag, why };
 }

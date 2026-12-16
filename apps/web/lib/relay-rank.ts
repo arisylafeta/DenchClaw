@@ -37,8 +37,8 @@ const itemFacts = (ownerId: string, ids: string[]) => queryPg<ItemFacts>(
      b.status as deal_status, coalesce(b.hold_until >= current_date, false) as deal_held, b.value as deal_value, b.quantity as deal_quantity,
      exists (select 1 from relay_draft d where d.item_id = i.id and d.state in ('draft','gmail')) as has_draft,
      exists (select 1 from mail_message o where o.thread_id = i.mail_thread_id and o.direction = 'outbound' and o.state = 'accepted'
-         and o.campaign_id is null and coalesce(o.purpose, '') <> 'marketing'
-         and (i.counterpart_email is null or lower(i.counterpart_email) = any(select lower(a) from unnest(o.to_emails || o.cc_emails) a))
+         and o.campaign_id is null and coalesce(o.purpose, 'personal') = 'personal'
+         and (nullif(trim(i.counterpart_email), '') is null or lower(trim(i.counterpart_email)) = any(select lower(trim(a)) from unnest(o.to_emails) a))
          and coalesce(o.sent_at, o.accepted_at, o.created_at) > coalesce((select max(${AT}) from mail_message m
            where m.thread_id = i.mail_thread_id and m.direction = 'inbound' and m.state = 'received'), '-infinity'::timestamptz)) as answered,
      (select max(${AT}) from mail_message m where m.thread_id = i.mail_thread_id and m.direction = 'inbound' and m.state = 'received') as last_inbound
@@ -72,14 +72,15 @@ const writtenTo = (emails: string[], domains: string[]) => queryPg<{ address: st
    where m.direction = 'outbound' and m.state in ('accepted','received') and m.campaign_id is null and coalesce(m.purpose, '') <> 'marketing'
      and (lower(a) = any($1) or split_part(lower(a), '@', 2) = any($2))`, [emails, domains]);
 
-/** When anyone at ReBattery last replied to each address by hand (campaigns aside), on any thread they wrote on: a reply
- * in a conversation they took part in answers them, whatever its subject. A fresh email on a thread they never wrote on
- * does not (Alex, 16 Dec 2026: our 3 Dec "Planning for 2027" is no answer to Lance's October enquiry). */
+/** When anyone at ReBattery last replied to each address by hand, on any thread they wrote on: a reply in a conversation
+ * they took part in answers them, whatever its subject. A fresh email on a thread they never wrote on does not (Alex,
+ * 16 Dec 2026: our 3 Dec "Planning for 2027" is no answer to Lance's October enquiry). Only mail written to them (To, not
+ * CC) by a person counts: campaigns and transactional mail (payout notices, digests) are no reply. */
 const lastRepliedTo = (emails: string[]) => queryPg<{ address: string; at: string }>(
-  `select lower(a) as address, max(${AT}) as at from mail_message m, unnest(m.to_emails || m.cc_emails) a
-   where m.direction = 'outbound' and m.state = 'accepted' and m.campaign_id is null and coalesce(m.purpose, '') <> 'marketing'
-     and lower(a) = any($1)
-     and exists (select 1 from mail_message r where r.thread_id = m.thread_id and r.direction = 'inbound' and lower(r.from_email) = lower(a))
+  `select lower(trim(a)) as address, max(${AT}) as at from mail_message m, unnest(m.to_emails) a
+   where m.direction = 'outbound' and m.state = 'accepted' and m.campaign_id is null and coalesce(m.purpose, 'personal') = 'personal'
+     and lower(trim(a)) = any($1)
+     and exists (select 1 from mail_message r where r.thread_id = m.thread_id and r.direction = 'inbound' and lower(trim(r.from_email)) = lower(trim(a)))
    group by 1`, [emails]);
 
 /** The fields of a Relay email the ranking reads. */
@@ -161,9 +162,10 @@ export async function listWaiting(ownerId: string, now = new Date()): Promise<Wa
   const [items, inReview] = await Promise.all([listRelayItems(ownerId, "action"), reviewWithDrafts(ownerId)]);
   // A reply sent from the chat or Send later goes out after the request ends, so only a read can settle it: close the emails
   // whose reply went, as the Review page does (16 Dec 2026: ten people Alex had answered still headed the list). A read-only
-  // connection (a replay) skips it; their reply on the thread still takes them off (answered).
-  const settled = await settleItems(inReview.map((i) => i.id)).catch((error: { code?: string }) => {
-    if (error?.code !== "25006") throw error;
+  // connection (a replay) skips it; their reply on the thread still takes them off (answered). Settling is housekeeping: a
+  // failure is logged and the list still loads (Waiting, the chat inbox and overnight drafting all read it).
+  const settled = await settleItems(inReview.map((i) => i.id)).catch((error: { code?: string; message?: string }) => {
+    if (error?.code !== "25006") console.error("relay waiting: settling sent drafts failed", error?.code ?? "", error?.message ?? error);
     return new Set<string>();
   });
   const review = inReview.filter((i) => !settled.has(i.id));

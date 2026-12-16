@@ -369,3 +369,43 @@ describe("bands", () => {
     expect(listingSeller.band).toBe("week");
   });
 });
+
+describe("review probes (16 Dec 2026)", () => {
+  it("reads a buying decision only from a buyer or an unknown contact, and not from look-alike phrases", () => {
+    const ben = "Hi Alex, Okay great, we will go for the one that has been tested. Would it be possible to get the report?";
+    expect(signalsOf([item({ contactType: "buyer", text: ben })], now).readyToBuy).toBe(true);
+    expect(signalsOf([item({ contactType: null, text: ben })], now).readyToBuy).toBe(true);
+    for (const contactType of ["partner", "logistics", "other", "supplier"]) {
+      expect(signalsOf([item({ contactType, text: ben })], now).readyToBuy).toBe(false);
+    }
+    for (const t of ["We will take the pallets on Monday.", "We take the view that the price is too high.", "Can you confirm the order number for the pickup?",
+      "Thanks, we will go for the other supplier.", "Sure, we'll take the call at 2pm.", "Hi, please confirm our order has shipped."]) {
+      expect(signalsOf([item({ contactType: "buyer", text: t })], now).readyToBuy, t).toBe(false);
+    }
+  });
+  it("keeps a money thanks or a bill below a real buyer price ask with the same wait", () => {
+    const wait = { waitingSince: workingDaysAgo(8) };
+    const priceAsk = score([item({ ...wait, contactType: "buyer", situation: "buyer_price", text: "What is your best price for 2 packs?" })]).score;
+    const probes = [
+      item({ ...wait, contactType: "supplier", situation: "ack", headline: "Supplier confirms payment received", text: "Thanks, payment received." }),
+      item({ ...wait, contactType: null, situation: "ack", headline: "They say all is paid", text: "Thanks, all paid." }),
+      item({ ...wait, contactType: "logistics", situation: "admin", headline: "Haulier invoice for collection", text: "Please find attached our invoice." }),
+      item({ ...wait, contactType: "logistics", situation: "logistics", headline: "Haulier invoice for collection", text: "Please find attached our invoice." }),
+    ];
+    for (const p of probes) expect(score([p]).score, p.text).toBeLessThan(priceAsk);
+    expect(signalsOf([probes[0]], now)).toMatchObject({ money: true, lowStake: true });
+    expect(signalsOf([probes[1]], now).money).toBe(false);
+    expect(signalsOf([probes[2]], now).money).toBe(false);
+  });
+  it("still puts Ben, Chris and Mike in Now or Today", () => {
+    const ben = item({ contactType: "buyer", situation: "documents", customer: true, hasDraft: true, waitingSince: workingDaysAgo(6),
+      text: "Hi Alex, Okay great, we will go for the one that has been tested. Would it be possible to get the report? We are only needing 1 44kWh pack" });
+    const chris = item({ contactType: "supplier", situation: "ack", hasDraft: true, waitingSince: workingDaysAgo(12), inboundEmails: 8, firstInboundAt: "2026-06-01T09:00:00Z",
+      headline: "Release £306 payout now collection is confirmed", text: "Hi Alex Yes he collected Friday morning Regards, Chris" });
+    const mike = item({ contactType: "buyer", situation: "ack", hasDraft: true, waitingSince: workingDaysAgo(18), deal: { live: true, value: "£34k", quantity: null },
+      headline: "Confirm receipt of Mike's deposit proof of payment", text: "Hi Alex, Thanks so much for the internal details and here's the PoP. All the best Mike" });
+    expect(score([ben]).band).toBe("now");
+    for (const it of [chris, mike]) expect(["now", "today"]).toContain(score([it]).band);
+    expect(score([ben]).tag).toBe("Ready to buy");
+  });
+});
