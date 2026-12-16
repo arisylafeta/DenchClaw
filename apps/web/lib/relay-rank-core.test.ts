@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BANDS, conversationSubject, dealValue, isAutomated, largeLot, matchName, mergeByPerson, rankItems, scoreSignals, signalsOf, waited, waitedLabel, WEIGHTS, type RankItem } from "./relay-rank-core";
+import { BANDS, dealValue, isAutomated, largeLot, matchName, mergeByPerson, rankItems, scoreSignals, signalsOf, waited, waitedLabel, WEIGHTS, type RankItem } from "./relay-rank-core";
 
 // Friday 20 Nov 2026, 10:00 London.
 const now = new Date("2026-11-20T10:00:00Z");
@@ -281,7 +281,10 @@ describe("long waits", () => {
       text: "Hi Alex, I have completed our profile as far as possible. However, I could not find an option to enter our annual capacity. Could you please let me know if any additional information is required from our side?" });
     const s = score([revomet]);
     expect(s.why.join(" ")).not.toMatch(/nothing at stake/);
-    expect(s.band).not.toBe("later");
+    expect(s.why.join(" ")).toMatch(/seller offer or listing \+10/);
+    expect(s.band).toBe("today");
+    // Other partner talk carries no such stake.
+    expect(signalsOf([item({ contactType: "partner", situation: "scheduling" })], now).sellerOffer).toBe(false);
   });
 });
 
@@ -356,21 +359,6 @@ describe("answered on the thread", () => {
     expect(rankItems([answered], now)).toEqual([]);
     const other = item({ id: "open2", email: "remi@buyer.example", name: "Remi P", situation: "buyer_needs" });
     expect(rankItems([answered, other], now).map((r) => r.itemIds)).toEqual([["open2"]]);
-  });
-});
-
-describe("conversationSubject", () => {
-  it("takes reply and forward prefixes off, so a reply Gmail filed on another thread is the same conversation", () => {
-    expect(conversationSubject("Re: Your Jaguar Land Rover LR166066 packs")).toBe(conversationSubject("Your Jaguar Land Rover LR166066 packs"));
-    expect(conversationSubject("RE: FW: AW:  Bulk  Pack Offtake ")).toBe("bulk pack offtake");
-    expect(conversationSubject("Fwd: Re[2]: SV: TR: Quote")).toBe("quote");
-    expect(conversationSubject("")).toBeNull();
-    expect(conversationSubject(null)).toBeNull();
-  });
-  it("keeps a fresh email on another subject apart (Lance: our stock email is no answer to his enquiry)", () => {
-    expect(conversationSubject("Planning for 2027")).not.toBe(conversationSubject("Re: FW: ReBattery Supply Update - June 2026"));
-    expect(conversationSubject("Re: Tesla Model 3 / Model Y Long Range packs (76 kWh+)"))
-      .not.toBe(conversationSubject("Urgent - Tesla Model Y 60 kWh LFP packs in Lithuania - SoH reports and delivered price to France"));
   });
 });
 

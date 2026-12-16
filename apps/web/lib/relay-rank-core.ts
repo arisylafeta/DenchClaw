@@ -224,19 +224,6 @@ export function waited(since: string | null, now = new Date()): { days: number; 
 /** "today", "1 d", "7 d". */
 export const waitedLabel = (days: number) => (days <= 0 ? "today" : `${days} d`);
 
-// ---------- one conversation ----------
-
-const REPLY_PREFIX = /^\s*(?:re|fwd?|aw|wg|sv|vs|tr|rv|antw|r)\s*(?:\[\d+\])?\s*:\s*/i;
-
-/** A subject as one conversation: reply and forward prefixes (Re:, Fwd:, AW:, WG:, SV:, TR:...) off, case and spacing
- * folded. Null for an empty subject, which matches nothing. */
-export function conversationSubject(subject: string | null | undefined): string | null {
-  let t = (subject ?? "").trim();
-  for (let prev = ""; prev !== t;) { prev = t; t = t.replace(REPLY_PREFIX, ""); }
-  t = t.replace(/\s+/g, " ").trim().toLowerCase();
-  return t || null;
-}
-
 // ---------- one row per person ----------
 
 const ROLE_WORDS = new Set(["info", "sales", "admin", "office", "operations", "support", "team", "client", "clients", "services", "service", "accounts", "hello", "contact", "enquiries", "purchasing", "logistics"]);
@@ -361,7 +348,8 @@ export function signalsOf(group: RankItem[], now = new Date()): RankSignals {
     buyerAsk: group.some((i) => BUYER_ASK.has(i.situation ?? "") || (i.situation === "documents" && DOC_ASKERS.has(i.contactType ?? ""))),
     readyToBuy: group.some((i) => i.contactType !== "supplier" && READY_TEXT.test(top(i))),
     money: group.some(money),
-    sellerOffer: group.some((i) => i.contactType === "supplier" && SELLER_OFFER.has(i.situation ?? "")),
+    // A partner signing up (a recycler onboarding: Sebastian, Revomet, 44 d) has as much at stake as a seller asking to list.
+    sellerOffer: group.some((i) => (i.contactType === "supplier" && SELLER_OFFER.has(i.situation ?? "")) || (i.contactType === "partner" && i.situation === "listing")),
     onboarding: group.some((i) => ONBOARDING.has(i.situation ?? "")),
     deadline: group.some((i) => i.priority === "urgent") && !lot && !newLead,
     pastDeals: Math.max(...group.map((i) => i.pastDeals)),
