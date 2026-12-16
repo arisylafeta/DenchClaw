@@ -1,7 +1,7 @@
 import "server-only";
 import { queryPg } from "./postgres";
 import { mailboxScopeSql } from "./mail-scope";
-import { listRelayItems, relayCounts, type RelayCounts, type RelayItem } from "./relay";
+import { listRelayItems, relayCounts, settleItems, type RelayCounts, type RelayItem } from "./relay";
 import { isPersonalDomain } from "./relay-identity";
 import { personKeys } from "./relay-people";
 import { rankItems, type RankBand, type RankItem, type WaitingRow } from "./relay-rank-core";
@@ -20,13 +20,14 @@ export type WaitingView = {
 const TRADED = "('bought_from_us','sold','became_trade')";
 const AT = "coalesce(m.sent_at, m.accepted_at, m.created_at)";
 
-type ItemFacts = { id: string; waiting_inbound: string[]; deal_status: string | null; deal_held: boolean; deal_value: string | null; deal_quantity: string | null; has_draft: boolean };
+type ItemFacts = { id: string; waiting_inbound: string[]; deal_status: string | null; deal_held: boolean; deal_value: string | null; deal_quantity: string | null; has_draft: boolean; answered: boolean; last_inbound: string | null };
 type SenderFacts = {
   email: string; person_id: string | null; merged_into: string[]; company_id: string | null; customer: boolean;
   past_deals: number; inbound: number; first_inbound: string | null;
 };
 
-/** Per email: their messages since Alex last wrote on the thread, the linked deal, and an unsent draft. */
+/** Per email: their messages since Alex last wrote on the thread, the linked deal, an unsent draft, their newest message on
+ * the thread, and whether we wrote on the thread after it (to them, or to anyone when Relay has no address for them). */
 const itemFacts = (ownerId: string, ids: string[]) => queryPg<ItemFacts>(
   `select i.id,
      coalesce((select array_agg(${AT}::text order by ${AT}) from mail_message m
@@ -34,7 +35,13 @@ const itemFacts = (ownerId: string, ids: string[]) => queryPg<ItemFacts>(
           and ${AT} > coalesce((select max(coalesce(o.sent_at, o.accepted_at, o.created_at)) from mail_message o
             where o.thread_id = i.mail_thread_id and o.direction = 'outbound' and o.state = 'accepted'), '-infinity'::timestamptz)), '{}') as waiting_inbound,
      b.status as deal_status, coalesce(b.hold_until >= current_date, false) as deal_held, b.value as deal_value, b.quantity as deal_quantity,
-     exists (select 1 from relay_draft d where d.item_id = i.id and d.state in ('draft','gmail')) as has_draft
+     exists (select 1 from relay_draft d where d.item_id = i.id and d.state in ('draft','gmail')) as has_draft,
+     exists (select 1 from mail_message o where o.thread_id = i.mail_thread_id and o.direction = 'outbound' and o.state = 'accepted'
+         and o.campaign_id is null and coalesce(o.purpose, '') <> 'marketing'
+         and (i.counterpart_email is null or lower(i.counterpart_email) = any(select lower(a) from unnest(o.to_emails || o.cc_emails) a))
+         and coalesce(o.sent_at, o.accepted_at, o.created_at) > coalesce((select max(${AT}) from mail_message m
+           where m.thread_id = i.mail_thread_id and m.direction = 'inbound' and m.state = 'received'), '-infinity'::timestamptz)) as answered,
+     (select max(${AT}) from mail_message m where m.thread_id = i.mail_thread_id and m.direction = 'inbound' and m.state = 'received') as last_inbound
    from relay_item i left join crm_bulk_listings b on b.id = i.bulk_listing_id
    where i.owner_id = $1::uuid and i.id = any($2)`, [ownerId, ids]);
 
@@ -65,6 +72,13 @@ const writtenTo = (emails: string[], domains: string[]) => queryPg<{ address: st
    where m.direction = 'outbound' and m.state in ('accepted','received') and m.campaign_id is null and coalesce(m.purpose, '') <> 'marketing'
      and (lower(a) = any($1) or split_part(lower(a), '@', 2) = any($2))`, [emails, domains]);
 
+/** When anyone at ReBattery last wrote to each address by hand, on any thread (campaigns aside): a reply on another thread
+ * answers them too, as relay_scan.py's "owner wrote to them since" does. */
+const lastWroteTo = (emails: string[]) => queryPg<{ address: string; at: string }>(
+  `select lower(a) as address, max(${AT}) as at from mail_message m, unnest(m.to_emails || m.cc_emails) a
+   where m.direction = 'outbound' and m.state = 'accepted' and m.campaign_id is null and coalesce(m.purpose, '') <> 'marketing'
+     and lower(a) = any($1) group by 1`, [emails]);
+
 /** The fields of a Relay email the ranking reads. */
 export type RankSource = Pick<RelayItem, "id" | "status" | "tab" | "priority" | "counterpart_name" | "counterpart_email" | "company" | "contact_type"
   | "situation" | "headline" | "waiting_since" | "overdue_since" | "last_message"> & { scheduled_at?: string | null };
@@ -93,9 +107,10 @@ export async function rankInputs(ownerId: string, items: RankSource[]): Promise<
   if (!items.length) return [];
   const emails = [...new Set(items.map(emailOf).filter(Boolean))];
   const domains = [...new Set(emails.map((e) => e.split("@")[1] ?? "").filter((d) => d && !isPersonalDomain(d) && d !== "rebattery.io"))];
-  const [facts, senders, written, people] = await Promise.all([
-    itemFacts(ownerId, items.map((i) => i.id)), senderFacts(ownerId, emails, domains), writtenTo(emails, domains), personKeys(ownerId, emails),
+  const [facts, senders, written, people, wrote] = await Promise.all([
+    itemFacts(ownerId, items.map((i) => i.id)), senderFacts(ownerId, emails, domains), writtenTo(emails, domains), personKeys(ownerId, emails), lastWroteTo(emails),
   ]);
+  const wroteAt = new Map(wrote.map((w) => [w.address, Date.parse(iso(w.at) ?? "") || 0]));
   const factOf = new Map(facts.map((f) => [f.id, f]));
   const senderOf = new Map(senders.map((s) => [s.email, s]));
   const wroteTo = new Set(written.map((w) => w.address));
@@ -122,6 +137,8 @@ export async function rankInputs(ownerId: string, items: RankSource[]): Promise<
       firstInboundAt: iso(s?.first_inbound),
       hasDraft: f?.has_draft ?? false,
       scheduledAt: iso(i.scheduled_at),
+      // Our newest message to them, on this thread or any other, came after their newest on this one.
+      answered: !!f?.answered || (wroteAt.get(email) ?? 0) > (Date.parse(iso(f?.last_inbound ?? i.waiting_since) ?? "") || Infinity),
     };
   });
 }
@@ -138,6 +155,15 @@ export function waitingView(rows: WaitingRow[], counts: Pick<RelayCounts, "follo
 /** "Waiting on you": the open emails that need a reply, one row per person, ranked at read time, by band. Snoozed
  * emails stay hidden (listRelayItems). Chase due is Relay's follow-ups, Drafts the emails in Review. */
 export async function listWaiting(ownerId: string, now = new Date()): Promise<WaitingView> {
-  const [items, review, counts] = await Promise.all([listRelayItems(ownerId, "action"), reviewWithDrafts(ownerId), relayCounts(ownerId)]);
+  const [items, inReview] = await Promise.all([listRelayItems(ownerId, "action"), reviewWithDrafts(ownerId)]);
+  // A reply sent from the chat or Send later goes out after the request ends, so only a read can settle it: close the emails
+  // whose reply went, as the Review page does (16 Dec 2026: ten people Alex had answered still headed the list). A read-only
+  // connection (a replay) skips it; their reply on the thread still takes them off (answered).
+  const settled = await settleItems(inReview.map((i) => i.id)).catch((error: { code?: string }) => {
+    if (error?.code !== "25006") throw error;
+    return new Set<string>();
+  });
+  const review = inReview.filter((i) => !settled.has(i.id));
+  const counts = await relayCounts(ownerId);
   return waitingView(rankItems(await rankInputs(ownerId, [...items, ...review]), now), counts);
 }

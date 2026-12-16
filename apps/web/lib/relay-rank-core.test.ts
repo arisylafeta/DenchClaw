@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BANDS, dealValue, isAutomated, largeLot, matchName, mergeByPerson, rankItems, scoreSignals, signalsOf, waited, waitedLabel, type RankItem } from "./relay-rank-core";
+import { BANDS, dealValue, isAutomated, largeLot, matchName, mergeByPerson, rankItems, scoreSignals, signalsOf, waited, waitedLabel, WEIGHTS, type RankItem } from "./relay-rank-core";
 
 // Friday 20 Nov 2026, 10:00 London.
 const now = new Date("2026-11-20T10:00:00Z");
@@ -250,5 +250,109 @@ describe("a chase in their own words", () => {
       expect(score([item({ text: t })]).why.join(" ")).toMatch(/chased/);
     }
     expect(score([item({ text: "Do you have any spare packs?" })]).why.join(" ")).not.toMatch(/chased/);
+  });
+});
+
+// 16 Dec 2026: Alex's list ranked a buyer's decision 20th, money as "just a thanks", sellers asking to be listed and a
+// recycler onboarding as nothing at stake, and kept people he had answered at the top.
+
+/** A time `n` working days before `now` (Friday 20 Nov 2026). */
+const workingDaysAgo = (n: number) => {
+  const t = new Date(now);
+  for (let left = n; left > 0;) {
+    t.setUTCDate(t.getUTCDate() - 1);
+    if (t.getUTCDay() !== 0 && t.getUTCDay() !== 6) left -= 1;
+  }
+  return t.toISOString();
+};
+
+describe("long waits", () => {
+  it("keep counting after the curve, with a step at 10, 20 and 30 working days, then stop", () => {
+    const at = (n: number) => score([item({ situation: "buyer_price", waitingSince: workingDaysAgo(n) })]).score;
+    expect(waited(workingDaysAgo(20), now).workingDays).toBe(20);
+    expect(at(10) - at(9)).toBe(WEIGHTS.perDayAfter + 6);
+    expect(at(20) - at(19)).toBe(6);
+    expect(at(30) - at(29)).toBe(6);
+    expect(at(45)).toBe(at(30));
+  });
+  it("takes a recycler finishing onboarding out of Later after six weeks (Sebastian, Revomet, 44 d at 67th)", () => {
+    const revomet = item({ email: "sebastian@revomet.example", name: "Sebastian G", contactType: "partner", situation: "listing", hasDraft: true,
+      headline: "Advise on capacity field and next steps", waitingSince: workingDaysAgo(32),
+      text: "Hi Alex, I have completed our profile as far as possible. However, I could not find an option to enter our annual capacity. Could you please let me know if any additional information is required from our side?" });
+    const s = score([revomet]);
+    expect(s.why.join(" ")).not.toMatch(/nothing at stake/);
+    expect(["now", "today"]).toContain(s.band);
+  });
+});
+
+describe("a buying decision", () => {
+  const ben = { email: "ben@buyer.example", name: "Ben W", contactType: "buyer", situation: "documents", customer: true, headline: "Wants MG5 test report and MG4 options",
+    text: "Hi Alex, Okay great, we will go for the one that has been tested. Would it be possible to get the report? Let me have a chat with Henry and see if we can make a testing device for them. We are only needing 1 44kWh pack" };
+  it("puts 'we will go for the one that has been tested' at the top, even when the scan called it documents (Ben, 8 d at 20th)", () => {
+    const s = score([item({ ...ben, waitingSince: workingDaysAgo(6) })]);
+    expect(s.tag).toBe("Ready to buy");
+    expect(s.why.join(" ")).toMatch(/decided to buy \+24.*buyer asks for stock, a price or documents \+16/);
+    expect(s.band).toBe("now");
+  });
+  it("reads the usual ways a buyer says yes, and not the look-alikes", () => {
+    for (const t of ["Please go ahead with the order.", "We'll take both packs.", "Please send the invoice and we will pay today.", "We confirm the order for 2 packs.", "We are ready to buy this week."]) {
+      expect(signalsOf([item({ text: t })], now).readyToBuy).toBe(true);
+    }
+    for (const t of ["We will take a look and come back to you.", "We'll take the time to check the specs.", "Before we go ahead we need the report.", "Do you have any spare packs?"]) {
+      expect(signalsOf([item({ text: t })], now).readyToBuy).toBe(false);
+    }
+    // A seller saying yes is not a buyer deciding.
+    expect(signalsOf([item({ contactType: "supplier", text: "We will go for it, please list them." })], now).readyToBuy).toBe(false);
+  });
+});
+
+describe("money", () => {
+  it("counts a payout or a deposit, from the headline or their words, and never as a thanks (Chris, Mike)", () => {
+    const chris = item({ email: "chris@parts.example", name: "Chris W", contactType: "supplier", situation: "ack", headline: "Release £306 payout now collection is confirmed",
+      text: "Hi Alex Yes he collected Friday morning Regards, Chris" });
+    const mike = item({ email: "mike@buyer.example", name: "Mike", contactType: "buyer", situation: "ack", headline: "Confirm receipt of Mike's deposit proof of payment",
+      text: "Hi Alex, Thanks so much for the internal details and here's the PoP. All the best Mike" });
+    for (const it of [chris, mike]) {
+      const sig = signalsOf([it], now);
+      expect(sig).toMatchObject({ money: true, lowStake: false });
+      const s = scoreSignals(sig, now);
+      expect(s.tag).toBe("Money");
+      expect(s.why.join(" ")).not.toMatch(/a thanks, holding reply or no/);
+    }
+    expect(["now", "today"]).toContain(score([{ ...chris, waitingSince: workingDaysAgo(12) }]).band);
+  });
+  it("leaves a plain thanks low, but not one that asks something", () => {
+    expect(signalsOf([item({ situation: "ack", text: "Thanks Alex, all good." })], now).lowStake).toBe(true);
+    expect(signalsOf([item({ situation: "ack", text: "Thanks. Could you send the label photos?" })], now).lowStake).toBe(false);
+  });
+  it("adds nothing to admin mail about an invoice", () => {
+    const s = score([item({ contactType: "admin", situation: "admin", headline: "Your invoice is ready", text: "Invoice INV-123 is attached." })]);
+    expect(s.why.join(" ")).not.toMatch(/money/);
+    expect(s.tag).toBeNull();
+  });
+});
+
+describe("asks that carry stake", () => {
+  it("counts a document request from a buyer or an unknown contact as a buyer ask (Paulius, SDS for a CATL 50 kWh pack)", () => {
+    const text = "Dear ReBattery team, Do you have the original manufacturer-issued Safety Data Sheet (SDS/MSDS) for the CATL NMC 50 kWh battery pack used in the Vauxhall Corsa-e?";
+    const s = score([item({ contactType: "other", situation: "documents", text, waitingSince: workingDaysAgo(10) })]);
+    expect(s.why.join(" ")).toMatch(/buyer asks for stock, a price or documents/);
+    expect(s.why.join(" ")).not.toMatch(/nothing at stake/);
+    expect(s.band).not.toBe("later");
+    expect(signalsOf([item({ contactType: "supplier", situation: "documents" })], now).buyerAsk).toBe(false);
+  });
+  it("counts a seller asking to be listed as a seller offer (carsgarage.sk, 35 d)", () => {
+    const s = score([item({ email: "info@carsgarage.example", name: null, contactType: "supplier", situation: "listing", waitingSince: workingDaysAgo(25) })]);
+    expect(s.why.join(" ")).toMatch(/seller offer or listing \+10/);
+    expect(s.band).toBe("today");
+  });
+});
+
+describe("answered on the thread", () => {
+  it("drops an email whose newest message is ours, whatever its status says, and keeps their other open emails", () => {
+    const answered = item({ id: "remi", status: "review", email: "remi@buyer.example", name: "Remi P", situation: "buyer_price", hasDraft: true, answered: true });
+    expect(rankItems([answered], now)).toEqual([]);
+    const other = item({ id: "open2", email: "remi@buyer.example", name: "Remi P", situation: "buyer_needs" });
+    expect(rankItems([answered, other], now).map((r) => r.itemIds)).toEqual([["open2"]]);
   });
 });

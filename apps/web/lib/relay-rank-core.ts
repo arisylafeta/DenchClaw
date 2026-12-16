@@ -55,6 +55,8 @@ export type RankItem = {
   hasDraft: boolean;
   /** Its reply is scheduled with Send later, for then. */
   scheduledAt?: string | null;
+  /** The newest message on the thread is ours, to them: answered, so off the list whatever the item's status says. */
+  answered?: boolean;
 };
 
 export type RankScore = { score: number; band: RankBand; tag: string | null; why: string[] };
@@ -72,6 +74,10 @@ export const WEIGHTS = {
   largeLot: 14,
   newLead: 12,
   buyerAsk: 16,
+  /** A buyer's decision in their own words ("we will go for the one that has been tested"): above any ask. */
+  readyToBuy: 24,
+  /** Money moving: a payout, deposit, payment or invoice to see to. */
+  money: 18,
   sellerOffer: 10,
   /** The scan saw a deadline within a day of the email ("urgent" with no lot and no new lead behind it). Counted only
    * while the email is that fresh: after that the day has passed and waiting time speaks for it. */
@@ -85,6 +91,8 @@ export const WEIGHTS = {
   firstDays: 5,
   perDayAfter: 1,
   maxDaysAfter: 10,
+  /** Then more at each of these working days, so a real person never sits unanswered for weeks. */
+  longWait: [[10, 6], [20, 6], [30, 6]] as [number, number][],
   // Their chase: per later day they wrote again while waiting
   chase: 12,
   maxChases: 2,
@@ -94,7 +102,8 @@ export const WEIGHTS = {
   automated: -80,
   admin: -60,
   otherTab: -60,
-  /** A partner, logistics or unknown contact with nothing at stake: needs an answer, rarely today. */
+  /** A partner, logistics or unknown contact with nothing at stake: needs an answer, rarely today. Someone signing up
+   * or working with us (situation listing or partner, such as a recycler finishing onboarding) is never this. */
   noStake: -8,
   /** A thanks, a holding reply or a no: little to decide. */
   lowStake: -14,
@@ -106,11 +115,23 @@ export const BANDS: [RankBand, number][] = [["now", 65], ["today", 45], ["week",
 /** Who counts as the trading side, and the email kinds that mean money on the table. */
 const LEAD_TYPES = new Set(["buyer", "supplier"]);
 const BUYER_ASK = new Set(["buyer_price", "buyer_needs"]);
-const SELLER_OFFER = new Set(["supplier_offer", "supplier_price"]);
+/** A seller asking to be listed is offering stock too. */
+const SELLER_OFFER = new Set(["supplier_offer", "supplier_price", "listing"]);
+/** A buyer, or someone the CRM can't place, asking for documents (a test report, an SDS) wants to buy. */
+const DOC_ASKERS = new Set(["buyer", "other", ""]);
+/** Signing up or working with us: never "nothing at stake". */
+const ONBOARDING = new Set(["listing", "partner"]);
 const LOW_STAKE = new Set(["ack", "decline"]);
 /** Their email is itself a chase, whatever else it is about: "did you receive the NDA yet?" (Sedgwick, Lime, 30 Nov 2026,
  * ranked 60th of 67 while he waited), "any update on…", "just following up". Read from the top of their latest email. */
 export const CHASE_TEXT = /\b(did you (get|receive|see|manage|have a chance)|have you (had a chance|received|seen|managed)|any (updates?|news|word|progress)\b|just (checking|following up|chasing|wanted to follow up)|following up on|(gentle|friendly|quick) reminder|circling back|bumping this)/i;
+/** A buying decision in their latest email: "we will go for the one that has been tested" (Wedd, 8 Dec 2026, ranked 20th
+ * as "documents"), "go ahead", "please send the invoice", "we confirm the order". Read from the buyer side only. */
+export const READY_TEXT = /\b(we(?:'ll| will| would like to| want to)? (?:take (?:it|them|both|all|one|this|that|these|those|\d+|the (?!time|opportunity|liberty)\w+)|go for (?:it|them|the|this|that|both|all|one)|go ahead with (?:it|the|this|that|our))\b|(?:please|you can|happy to|let'?s) go ahead\b|(?:please )?(?:send|issue) (?:us |me )?(?:the |an |your )?(?:invoice|pro-?forma)|confirm (?:the |our |this )?order|ready to (?:buy|order|purchase|proceed)|(?:place|placing) (?:an |the |our )?order)/i;
+/** Money moving, in their email or the scan's headline: "Release £306 payout", "here's the PoP" for a deposit. */
+export const MONEY_TEXT = /\b(payouts?|deposits?|payments?|paid|invoices?|invoiced|proof of payment|refunds?|remittance)\b/i;
+/** A question or request: an "ack" holding one still needs an answer. */
+export const ASK_TEXT = /\?|\b(?:could|can|would|will) you\b|\bwould it be possible\b|\bplease (?:send|confirm|advise|share|check|provide)\b/i;
 const NOISE_TYPES = new Set(["admin"]);
 /** Long-standing: this many emails from them, the first at least this many days ago. */
 const LONG_EMAILS = 5;
@@ -272,7 +293,10 @@ export type RankSignals = {
   newLead: boolean;
   contactType: string | null;
   buyerAsk: boolean;
+  readyToBuy: boolean;
+  money: boolean;
   sellerOffer: boolean;
+  onboarding: boolean;
   deadline: boolean;
   pastDeals: number;
   customer: boolean;
@@ -310,6 +334,9 @@ export function signalsOf(group: RankItem[], now = new Date()): RankSignals {
   const days = new Set(group.flatMap((i) => i.waitingInbound).filter((s) => at(s)).map(londonDay));
   const chases = Math.max(days.size - 1, group.some((i) => i.situation === "chase" || CHASE_TEXT.test(i.text.slice(0, 600))) ? 1 : 0);
   const automated = group.every((i) => isAutomated(i.email));
+  // Their own words: the top of their latest email, as for a chase; money also from the scan's headline.
+  const top = (i: RankItem) => i.text.slice(0, 600);
+  const money = (i: RankItem) => MONEY_TEXT.test(`${i.headline}\n${top(i)}`);
   return {
     promiseOverdue: group.some((i) => i.priority === "overdue"),
     nobodyReplied: group.some((i) => !!i.overdueSince),
@@ -317,8 +344,11 @@ export function signalsOf(group: RankItem[], now = new Date()): RankSignals {
     lot: trading ? lot : null,
     newLead,
     contactType: type,
-    buyerAsk: group.some((i) => BUYER_ASK.has(i.situation ?? "")),
+    buyerAsk: group.some((i) => BUYER_ASK.has(i.situation ?? "") || (i.situation === "documents" && DOC_ASKERS.has(i.contactType ?? ""))),
+    readyToBuy: group.some((i) => i.contactType !== "supplier" && READY_TEXT.test(top(i))),
+    money: group.some(money),
     sellerOffer: group.some((i) => i.contactType === "supplier" && SELLER_OFFER.has(i.situation ?? "")),
+    onboarding: group.some((i) => ONBOARDING.has(i.situation ?? "")),
     deadline: group.some((i) => i.priority === "urgent") && !lot && !newLead,
     pastDeals: Math.max(...group.map((i) => i.pastDeals)),
     customer: group.some((i) => i.customer),
@@ -329,8 +359,9 @@ export function signalsOf(group: RankItem[], now = new Date()): RankSignals {
     automated,
     admin: group.every((i) => NOISE_TYPES.has(i.contactType ?? "") || i.situation === "admin"),
     otherTab: group.every((i) => i.tab === "other"),
-    // An email the scan marked urgent is never "just a thanks", whatever its situation says (Helmuth, 4 Dec 2026).
-    lowStake: group.every((i) => LOW_STAKE.has(i.situation ?? "")) && !group.some((i) => i.priority === "urgent"),
+    // An email the scan marked urgent is never "just a thanks", whatever its situation says (Helmuth, 4 Dec 2026), nor one
+    // about money or holding a question ("Confirm receipt of Mike's deposit proof of payment", 24 d at -14).
+    lowStake: group.every((i) => LOW_STAKE.has(i.situation ?? "") && !money(i) && !ASK_TEXT.test(top(i))) && !group.some((i) => i.priority === "urgent"),
   };
 }
 
@@ -361,17 +392,20 @@ export function scoreSignals(s: RankSignals, now = new Date()): RankScore {
   if (relationship && !noise) add(relationship, s.pastDeals ? `returning: ${s.pastDeals} past ${s.pastDeals === 1 ? "deal" : "deals"}` : s.customer ? "returning: a customer" : "returning: emails over months", "Returning");
   if (s.newLead) add(W.newLead, `new ${side(s.contactType)}`, `New ${side(s.contactType)}`);
   if (s.lot) add(W.largeLot, `large lot: ${s.lot}`, `Lot ${s.lot}`);
-  if (s.buyerAsk) add(W.buyerAsk, "buyer asks for stock or a price", "Price ask");
-  if (s.sellerOffer) add(W.sellerOffer, "seller offer", "Seller offer");
+  if (s.readyToBuy) add(W.readyToBuy, "buyer decided to buy", "Ready to buy");
+  if (s.money && !noise) add(W.money, "money: payment, payout or invoice", "Money");
+  if (s.buyerAsk) add(W.buyerAsk, "buyer asks for stock, a price or documents", "Buyer ask");
+  if (s.sellerOffer) add(W.sellerOffer, "seller offer or listing", "Seller offer");
   const { days, workingDays } = waited(s.waitingSince, now);
   if (s.deadline && workingDays <= W.deadlineDays) add(W.deadline, "deadline in the next day", "Deadline");
 
-  const dayPoints = Math.min(workingDays, W.firstDays) * W.perDayFirst + Math.min(Math.max(workingDays - W.firstDays, 0), W.maxDaysAfter) * W.perDayAfter;
+  const dayPoints = Math.min(workingDays, W.firstDays) * W.perDayFirst + Math.min(Math.max(workingDays - W.firstDays, 0), W.maxDaysAfter) * W.perDayAfter
+    + W.longWait.reduce((n, [min, points]) => n + (workingDays >= min ? points : 0), 0);
   if (dayPoints) add(dayPoints, `waiting ${workingDays} working ${workingDays === 1 ? "day" : "days"} (${days} d)`);
   const chases = Math.min(s.chases, W.maxChases);
   if (chases) add(chases * W.chase, chases === 1 ? "they chased" : `they chased ${chases} times`, "Chased");
 
-  const stake = !!(s.deal || s.lot || s.buyerAsk || s.sellerOffer || s.newLead || s.promiseOverdue || s.nobodyReplied || s.deadline);
+  const stake = !!(s.deal || s.lot || s.buyerAsk || s.readyToBuy || s.money || s.sellerOffer || s.onboarding || s.newLead || s.promiseOverdue || s.nobodyReplied || s.deadline);
   if (s.automated) add(W.automated, "automated mail");
   else if (s.admin) add(W.admin, "admin");
   if (s.otherTab) add(W.otherTab, "no reply needed");
@@ -380,7 +414,7 @@ export function scoreSignals(s: RankSignals, now = new Date()): RankScore {
 
   const band = BANDS.find(([, min]) => score >= min)?.[0] ?? "later";
   // Noise never shows a cue; a draft is the most useful one only once the money and the promise are shown.
-  const order = ["Overdue: nobody replied", "Promise overdue", "Draft ready", "Live deal", "Returning", "New ", "Chased", "Lot ", "Seller offer", "Price ask", "Deadline"];
+  const order = ["Overdue: nobody replied", "Promise overdue", "Ready to buy", "Money", "Draft ready", "Live deal", "Returning", "New ", "Chased", "Lot ", "Seller offer", "Buyer ask", "Deadline"];
   const tag = noise ? null : order.map((p) => tags.find((t) => t.startsWith(p))).find(Boolean) ?? null;
   return { score, band, tag, why };
 }
@@ -417,7 +451,8 @@ function displayName(group: RankItem[]): string {
 /** Merges the items into one row per person, scores each and returns them best first. A reply Relay has drafted is
  * still waiting on Alex until it goes, so a person whose emails are all in Review keeps a row, ranked on those. */
 export function rankItems(items: RankItem[], now = new Date()): WaitingRow[] {
-  return mergeByPerson(items).flatMap((all) => {
+  // Answered on the thread is answered, even while the item still says open or a sent draft still says Review.
+  return mergeByPerson(items.filter((i) => !i.answered)).flatMap((all) => {
     const open = all.filter((i) => i.status === "open");
     const group = open.length ? open : all;
     if (!group.length) return [];
