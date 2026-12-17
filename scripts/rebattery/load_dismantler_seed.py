@@ -4,7 +4,9 @@
   load_dismantler_seed.py FILE.json            # show what would happen, change nothing
   load_dismantler_seed.py FILE.json --apply    # add them, in one transaction
 
-FILE holds {"rows": [...]}. Each row has a name and optionally: company (an exact CRM company
+FILE holds {"purpose": "...", "rows": [...]}. The purpose names the outreach the batch is for; a new company
+needs it, and is added as a Prospect (not shown in buyer views or matching until they reply) with the purpose
+in source_detail. Companies already in the CRM are not changed. Each row has a name and optionally: company (an exact CRM company
 name to link), rename_to (a clearer name for that company), country, ebay_username,
 ebay_listings, stage, goal, next_step, next_step_due,
 person_email (who the next step is for), attach_people (emails of CRM people with no company, to
@@ -47,6 +49,15 @@ def company_for(cur, row):
     return found[0] if found else None
 
 
+def add_prospect(cur, company_id, row, purpose):
+    """A researched company with no conversation yet: Prospect, with the batch purpose recorded."""
+    if not (purpose or "").strip():
+        raise SystemExit(f"{row['name']}: a new company needs the batch purpose (top-level 'purpose' in the file).")
+    cur.execute("""insert into crm_companies (id, name, country, source, source_detail, account_state)
+                   values (%s, %s, %s, 'Web research', %s, 'prospect')""",
+                (company_id, row["name"], row.get("country"), f"Dismantler list: {purpose.strip()}"[:300]))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("file")
@@ -54,7 +65,8 @@ def main():
     parser.add_argument("--actor", default="alex@rebattery.io", help="CRM user the history is logged as")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
-    rows = json.load(open(args.file))["rows"]
+    data = json.load(open(args.file))
+    rows, purpose = data["rows"], data.get("purpose")
     today = datetime.datetime.now(ZoneInfo("Europe/London")).date().isoformat()
 
     conn = psycopg2.connect(args.dsn)
@@ -78,8 +90,7 @@ def main():
                 company_id, action = company["id"], "existing company"
             else:
                 company_id, action = str(uuid.uuid4()), "new company"
-                cur.execute("insert into crm_companies (id, name, country) values (%s, %s, %s)",
-                            (company_id, row["name"], row.get("country")))
+                add_prospect(cur, company_id, row, purpose)
             for column in ("website", "phone"):
                 if row.get(column):
                     cur.execute(f"update crm_companies set {column} = %s where id = %s and coalesce({column}, '') = ''", (row[column], company_id))

@@ -3,7 +3,7 @@ import hashlib
 import re
 from email.utils import getaddresses
 
-COMMON_EMAIL_PROVIDERS = {'gmail','googlemail','yahoo','outlook','hotmail','icloud','proton','protonmail','aol','live','msn','me','gmx','yandex','zoho','mail','btinternet','wp','o2','interia','onet','ukr','i','seznam','web','t-online'}
+COMMON_EMAIL_PROVIDERS = {'gmail','googlemail','yahoo','outlook','hotmail','icloud','proton','protonmail','aol','live','msn','me','gmx','yandex','zoho','mail','btinternet','wp','o2','interia','onet','ukr','i','seznam','web','t-online','pm'}
 
 
 def normalize_email(value):
@@ -23,12 +23,49 @@ def is_common_email_provider(domain):
     return not domain or domain.lower().split('.',1)[0] in COMMON_EMAIL_PROVIDERS
 
 
+# Who never becomes a CRM person from a mail thread (CRM entry rules, 17 Dec 2026). Our own domain is never added.
+# Shared inboxes and carriers are added only when somebody labelled the thread CRM on purpose.
+OWN_DOMAINS = {'rebattery.io'}
+SHARED_LOCAL_PARTS = {'info','sales','support','noreply','no-reply','notifications','accounts','billing','invoices','hello','contact','office','team','news','parts'}
+CARRIER_DOMAINS = {'dhl.com','dhl.de','dhl.co.uk','ups.com','fedex.com','tnt.com','dpd.com','dpd.co.uk','dpd.de','gls-group.eu','gls-group.com','royalmail.com','parcelforce.com','evri.com','yodel.co.uk','dsv.com','schenker.com','dbschenker.com','kuehne-nagel.com','xpo.com','tntpost.com'}
+
+
+def _domain_in(domain, domains):
+    return any(domain == d or domain.endswith('.'+d) for d in domains)
+
+
+def entry_skip_reason(email, labelled=False):
+    """Why this address is kept out of the CRM, or None. An address on a thread labelled CRM may be a shared inbox or a carrier."""
+    email = normalize_email(email)
+    if not email:
+        return 'no-address'
+    local, domain = email.rsplit('@', 1)
+    if _domain_in(domain, OWN_DOMAINS):
+        return 'own-domain'
+    if labelled:
+        return None
+    if local in SHARED_LOCAL_PARTS:
+        return 'shared-inbox'
+    if _domain_in(domain, CARRIER_DOMAINS):
+        return 'carrier'
+    return None
+
+
+def entry_parties(direction, from_parties, to_parties, cc_parties, labelled=False):
+    """Who on a message may enter the CRM: the sender of an inbound one, the To recipients of an outbound one;
+    people copied in only when the thread is labelled CRM."""
+    base = from_parties if direction == 'inbound' else to_parties
+    return list(base) + (list(cc_parties) if labelled else [])
+
+
 def ensure_person(cur, name, email, people, owners, companies, stats, domains=None, labelled=False):
     email = normalize_email(email)
     if not email or email in owners:
         return None, False
     if email in people:
         return people[email], False
+    if entry_skip_reason(email, labelled):
+        return None, False
     domain = email.split('@',1)[1]
     company = None
     if not is_common_email_provider(domain):

@@ -1,6 +1,6 @@
 import unittest
 
-from stock_opportunity_marketplace_sync import bundle_links, details_v1, new_listings, plan, stock_row
+from stock_opportunity_marketplace_sync import bundle_links, details_v1, new_listings, plan, seller, stock_row
 
 
 class Plan(unittest.TestCase):
@@ -75,3 +75,58 @@ class DetailsV1(unittest.TestCase):
         self.assertNotIn("part_number", details)
         self.assertNotIn("soh_percent", details)
         self.assertEqual(set(details["field_source"]), {"make", "model", "format", "chemistry", "capacity_kwh", "capacity_basis", "year", "part_numbers"})
+
+
+class FakeCursor:
+    """Answers the three lookups seller() makes and records every write."""
+
+    def __init__(self, platform_email, company_by_domain=None):
+        self.platform_email, self.company_by_domain = platform_email, company_by_domain or {}
+        self.writes, self._next = [], None
+
+    def execute(self, sql, params=()):
+        if "from crm_platform_accounts" in sql:
+            self._next = {"person_id": None, "email": self.platform_email, "company_id": None}
+        elif "from crm_people where lower(email)" in sql:
+            self._next = None
+        elif "from crm_companies where lower(domain)" in sql:
+            company = self.company_by_domain.get(params[0])
+            self._next = {"id": company} if company else None
+        else:
+            self.writes.append((sql, params))
+
+    def fetchone(self):
+        return self._next
+
+    def inserted(self, table):
+        return [(sql, params) for sql, params in self.writes if f"insert into {table}" in sql]
+
+
+class Seller(unittest.TestCase):
+    def test_a_free_mail_seller_is_one_person_with_no_company(self):
+        for email in ("jo@gmail.com", "ola@wp.pl", "hans@web.de", "kim@hotmail.co.uk", "li@proton.me", "pat@pm.me"):
+            cur = FakeCursor(email)
+            person_id, company_id = seller(cur, "acc1", "Jo's Packs", True)
+            self.assertTrue(person_id.startswith("person_marketplace_"), email)
+            self.assertIsNone(company_id, email)
+            self.assertEqual(cur.inserted("crm_companies"), [], email)
+            (_, params), = cur.inserted("crm_people")
+            self.assertEqual(params[1:3], (email, None))
+            self.assertIn("Jo's Packs", params[3])
+
+    def test_a_business_seller_still_gets_a_company_named_for_the_account(self):
+        cur = FakeCursor("sales@recycler.example")
+        person_id, company_id = seller(cur, "acc2", "Recycler Ltd", True)
+        self.assertTrue(company_id.startswith("company_marketplace_"))
+        (_, params), = cur.inserted("crm_companies")
+        self.assertEqual(params[1:3], ("Recycler Ltd", "recycler.example"))
+
+    def test_a_business_seller_joins_the_company_the_crm_already_has_for_the_domain(self):
+        cur = FakeCursor("sales@recycler.example", {"recycler.example": "co_known"})
+        self.assertEqual(seller(cur, "acc3", "Recycler Ltd", True)[1], "co_known")
+        self.assertEqual(cur.inserted("crm_companies"), [])
+
+    def test_a_dry_run_writes_nothing(self):
+        cur = FakeCursor("jo@gmail.com")
+        self.assertEqual(seller(cur, "acc4", "Jo", False), ("(new person)", None))
+        self.assertEqual(cur.writes, [])

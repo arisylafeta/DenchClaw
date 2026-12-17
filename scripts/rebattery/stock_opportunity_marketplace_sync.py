@@ -35,12 +35,13 @@ from pathlib import Path
 import psycopg2
 import psycopg2.extras
 
+from rebattery_mail.crm_visibility import is_common_email_provider  # the one free-mail list
+
 PLATFORM_ENV = Path("/root/.hermes/workspace/secrets/dench-platform-admin.env")
 PAGE = 1000
 # Our own selling accounts (their listings are Trades Preview deals) and test accounts (Power Solutions is
 # owned by an internal test login, agjpolglase@gmail.com, with Ari and enterprise@ as members).
 SKIP_ACCOUNTS = {"ReBattery", "ReBattery Sales", "Acme", "Electric EV", "Circular Energy Storage", "Power Solutions"}
-FREEMAIL = re.compile(r"@(gmail|googlemail|hotmail|outlook|yahoo|icloud|live|msn|aol|proton|pm|gmx|mail)\.", re.I)
 UNIT = {"pack": "pack", "module": "module", "cell": "cell", "system": "system"}
 LISTING_SELECT = ("id,title,reference,listing_status,listing_kind,group_id,supplier_account_id,buy_now_price,currency,"
                   "seo_slug,published_at,ai_summary,accounts:supplier_account_id(name),"
@@ -185,20 +186,23 @@ def seller(cur, account_id, account_name, apply):
         person_id, company_id = person["id"], person["company_id"]
     else:
         company_id = None
-        domain = email.split("@", 1)[1] if "@" in email and not FREEMAIL.search(email) else None
+        domain = email.split("@", 1)[1] if "@" in email else None
+        # A free-mail seller is one person, not a company: the person row alone carries them (no company row is added)
+        individual = is_common_email_provider(domain)
+        domain = None if individual else domain
         if domain:
             cur.execute("select id from crm_companies where lower(domain) = %s order by created_at limit 1", (domain,))
             found = cur.fetchone()
             company_id = found["id"] if found else None
-        if not company_id:
+        if not company_id and not individual:
             company_id = f"company_marketplace_{uuid.uuid4().hex[:16]}"
             cur.execute("""insert into crm_companies (id, name, domain, purpose, source, source_detail)
                            values (%s, %s, %s, '{Supplier}', 'Supabase import', 'Supplier account on the ReBattery marketplace')""",
                         (company_id, account_name or email, domain))
         person_id = f"person_marketplace_{uuid.uuid4().hex[:16]}"
+        note = "Supplier account on the ReBattery marketplace" + (f": {account_name}" if individual and account_name else "")
         cur.execute("""insert into crm_people (id, full_name, email, company_id, notes)
-                       values (%s, null, %s, %s, 'Supplier account on the ReBattery marketplace')""",
-                    (person_id, email or None, company_id))
+                       values (%s, null, %s, %s, %s)""", (person_id, email or None, company_id, note))
     cur.execute("update crm_platform_accounts set person_id = %s, updated_at = now() where account_id = %s and person_id is null",
                 (person_id, account_id))
     return person_id, company_id
