@@ -9,6 +9,8 @@ import type { RankBand } from "./relay-rank-core";
 import { draftRows } from "./relay-talk";
 import { sendProblemWords } from "./relay-chat-act-core";
 import { addressForms, cardSummary, clip, draftChecks, draftFlags, draftGaps, draftStatus } from "./relay-chat-core";
+import { whatsappWaiting } from "./relay-whatsapp";
+import { daysBetween, isCloser, type WaChat } from "./relay-whatsapp-core";
 
 /**
  * Relay for Alex's own Claude chats, the reading part: his morning list (who is waiting, best first, with every draft
@@ -99,10 +101,19 @@ export async function chatInbox(ownerId: string, limit = 15) {
   const view = await listWaiting(ownerId);
   const all = BANDS.flatMap((band) => view.bands[band].map((row) => ({ band, row })));
   const ranked = all.slice(0, limit);
+  // WhatsApp: chats where they wrote last and nobody answered. One on a card's person joins that card; the rest are listed.
+  const wa = await whatsappWaiting().catch((error) => { console.error("relay inbox: whatsapp", error); return [] as WaChat[]; });
+  const onCards = new Set<string>();
+  const waFor = (emails: string[]) => {
+    const found = wa.filter((c) => c.email && emails.includes(c.email));
+    for (const c of found) onCards.add(c.thread_id);
+    return found.length ? found.map((c) => ({ phone: c.phone, waiting_since: c.waiting_since, messages: c.messages })) : undefined;
+  };
   const waiting = await Promise.all(ranked.map(async ({ band, row }, i) => {
     const ids = [...new Set([...row.itemIds, ...row.reviewIds])];
     const [items, drafts, todos] = await Promise.all([itemsByIds(ids), draftsFor(ids), todosFor(ids)]);
     const people = await Promise.all(items.map((it) => addressesOf(ownerId, it.counterpart_email)));
+    const whatsapp = waFor(people.flat().map((a) => a.toLowerCase()));
     const newest = await newestBetween(people.flat());
     const replies = drafts.filter((d) => d.kind === "reply");
     const statuses = replies.map((d) => draftStatus(d.version, newest));
@@ -136,7 +147,14 @@ export async function chatInbox(ownerId: string, limit = 15) {
       status, summary: cardSummary(status, wrong, needsYou),
       drafts: cards,
       todos: todos.map((t) => t.title),
+      ...(whatsapp ? { whatsapp, channels: "email + WhatsApp" } : {}),
     };
+  }));
+  // The rest of the WhatsApp chats: people on WhatsApp only, or not among the top cards. A last message that only closes the
+  // chat ("ok", "thanks") is marked closer: nothing to answer.
+  const whatsappOnly = wa.filter((c) => !onCards.has(c.thread_id)).map((c) => ({
+    name: c.name, company: c.company, email: c.email, phone: c.phone, waited_days: daysBetween(c.waiting_since, now),
+    waiting_since: c.waiting_since, closer: isCloser(c.messages.at(-1)?.text ?? ""), messages: c.messages,
   }));
   // Emails that aged out while the sender was still waiting on an answer (the scan's done_reason "dropped"), newest
   // first, leaving out anyone already on the list above.
@@ -157,6 +175,7 @@ export async function chatInbox(ownerId: string, limit = 15) {
       ready: waiting.filter((w) => w.status === "ready" && !w.summary.includes("wrong")).length,
     },
     waiting,
+    whatsapp_waiting: whatsappOnly,
     also_waiting: all.slice(limit).map(({ band, row }, i) => ({
       rank: limit + i + 1, band, name: row.name, ask: clip(row.ask, 120), waited: row.waited, has_draft: row.hasDraft,
       item_ids: [...new Set([...row.itemIds, ...row.reviewIds])],

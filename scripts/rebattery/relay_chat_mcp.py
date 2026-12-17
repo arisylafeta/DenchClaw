@@ -128,7 +128,7 @@ TOOLS: list[dict[str, Any]] = [
     {"name": "relay_inbox", "description": "Alex's morning list from Relay, as cards: everyone waiting on a reply, most urgent first. The top ones "
      "(default 15) come as cards: their ask and newest email, the drafts written in the chat in full (the reply and the emails that go with it, each with draft_id "
      "and version), a status (ready, stale: the conversation moved on since it was written, or no draft: write one), a one-line summary ('2 wrong · 1 needs you'), and per draft what is wrong, "
-     "what needs Alex (gaps) and what to check. Then everyone else waiting, one line each (also_waiting: never leave them out), emails that aged out while they still waited "
+     "what needs Alex (gaps) and what to check. WhatsApp: a card's person's unanswered WhatsApps join their card (whatsapp), and other one-to-one chats where they wrote last come as whatsapp_waiting. Then everyone else waiting, one line each (also_waiting: never leave them out), emails that aged out while they still waited "
      "(dropped), and the people Alex is waiting on (waiting_on_them). Start here for 'what emails do I need to reply to'. Read only.",
      "inputSchema": _schema({"limit": {"type": "integer", "description": "Cards in full, default 15, at most 40."}}), "annotations": READ},
     {"name": "relay_email", "description": "One email in full by item_id (from relay_inbox or relay_person): the whole thread cleaned, the drafts with "
