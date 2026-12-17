@@ -14,7 +14,7 @@ from rebattery_mail.identity import identities
 from rebattery_mail.gmail_sync import sync_gmail
 from rebattery_mail.ingest import ingest_postmark_event
 from rebattery_mail.sync import sync_postmark, sync_health
-from rebattery_mail.crm_visibility import normalize_email, is_common_email_provider
+from rebattery_mail.crm_visibility import normalize_email, is_common_email_provider, may_enrol, enrol_candidates
 
 
 class RenderingTests(unittest.TestCase):
@@ -39,6 +39,20 @@ class RenderingTests(unittest.TestCase):
         for domain in ('gmail.com','wp.pl','yahoo.co.uk','outlook.de'):
             self.assertTrue(is_common_email_provider(domain))
         self.assertFalse(is_common_email_provider('battery.example'))
+
+    def test_enrolment_skips_own_domain_shared_inboxes_and_carriers_unless_labelled(self):
+        self.assertTrue(may_enrol('jane@battery.example'))
+        for email in ('accounts@rebattery.io','sean@rebattery.io','info@battery.example','no-reply@battery.example','parts@battery.example','driver@dhl.com','x@express.dhl.com'):
+            self.assertFalse(may_enrol(email),email)
+        self.assertTrue(may_enrol('info@battery.example',labelled=True))
+        self.assertTrue(may_enrol('driver@dhl.com',labelled=True))
+        self.assertFalse(may_enrol('sean@rebattery.io',labelled=True))
+
+    def test_enrol_candidates_are_the_sender_or_the_to_recipients_and_cc_only_when_labelled(self):
+        sender,to,cc = [('S','s@a.test')],[('T','t@a.test')],[('C','c@a.test')]
+        self.assertEqual(enrol_candidates(sender,to,cc,outbound=False),sender)
+        self.assertEqual(enrol_candidates(sender,to,cc,outbound=True),to)
+        self.assertEqual(enrol_candidates(sender,to,cc,outbound=False,labelled=True),sender+to+cc)
 
 
 class FakeGmail:
@@ -128,6 +142,14 @@ class DatabaseTests(unittest.TestCase):
         messages = {'wide':gmail('wide',sender='New <new@battery.test>'),'visible':gmail('visible',sender='Other <other@battery.test>',thread_id='visible')}
         sync_gmail(self.db,'alex@rebattery.io',apply=True,driver=FakeGmail(messages,triage=['visible']))
         self.assertEqual(self.rows("select email from crm_people where email in ('new@battery.test','other@battery.test')"),[('other@battery.test',)])
+
+    def test_visible_thread_enrols_the_sender_but_not_shared_inboxes_or_people_copied_in(self):
+        shared = gmail('shared',sender='Info <info@battery.test>',thread_id='shared')
+        shared['headers']['cc'] = 'Copied <copied1@battery.test>'
+        real = gmail('real',sender='Real <real@battery.test>',thread_id='real')
+        real['headers']['cc'] = 'Copied <copied2@battery.test>'
+        sync_gmail(self.db,'alex@rebattery.io',apply=True,driver=FakeGmail({'shared':shared,'real':real},triage=['shared','real']))
+        self.assertEqual(self.rows("select email from crm_people where email in ('info@battery.test','copied1@battery.test','real@battery.test','copied2@battery.test')"),[('real@battery.test',)])
 
     def test_sent_linking_reply_pause_and_rerun_are_idempotent(self):
         self.add_message('read-sent',transport='gmail',identity_key='alex',from_email='alex@rebattery.io',rfc_message_id='<sent@test>',gmail_message_id='sent')

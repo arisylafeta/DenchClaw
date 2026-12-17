@@ -23,12 +23,50 @@ def is_common_email_provider(domain):
     return not domain or domain.lower().split('.',1)[0] in COMMON_EMAIL_PROVIDERS
 
 
+# Our own domain is never a contact, even on a thread labelled CRM.
+OWN_DOMAINS = {'rebattery.io'}
+# Shared, role and no-reply inboxes, and carriers: not people we deal with. A CRM label overrides both.
+ROLE_LOCAL_PARTS = {'info','sales','support','noreply','no-reply','donotreply','do-not-reply','notifications','notification',
+                    'mailer-daemon','postmaster','accounts','accounting','billing','invoice','invoices','hello','contact',
+                    'office','team','news','newsletter','parts','admin','enquiries','enquiry','service','customerservice'}
+SERVICE_DOMAINS = {'dhl.com','dhl.de','ups.com','fedex.com','tnt.com','dpd.com','dpd.co.uk','gls-group.eu','dbschenker.com',
+                   'kuehne-nagel.com','royalmail.com','parcelforce.co.uk'}
+
+
+def _is_service_domain(domain):
+    return any(domain == d or domain.endswith('.'+d) for d in SERVICE_DOMAINS)
+
+
+def may_enrol(email, labelled=False):
+    """Whether a new CRM person may be created for this address."""
+    email = normalize_email(email)
+    if not email:
+        return False
+    local, domain = email.rsplit('@', 1)
+    if domain in OWN_DOMAINS or any(domain.endswith('.'+d) for d in OWN_DOMAINS):
+        return False
+    if labelled:
+        return True
+    return local not in ROLE_LOCAL_PARTS and not _is_service_domain(domain)
+
+
+def enrol_candidates(from_parties, to_parties, cc_parties, outbound, labelled=False):
+    """Who on a message may become a CRM person: the sender of an inbound email, the To recipients of one we
+    send, and everyone, CC included, only on a thread labelled CRM."""
+    if labelled:
+        return from_parties + to_parties + cc_parties
+    return to_parties if outbound else from_parties
+
+
 def ensure_person(cur, name, email, people, owners, companies, stats, domains=None, labelled=False):
     email = normalize_email(email)
     if not email or email in owners:
         return None, False
     if email in people:
         return people[email], False
+    if not may_enrol(email, labelled):
+        stats['enrol_skipped'] = stats.get('enrol_skipped', 0) + 1
+        return None, False
     domain = email.split('@',1)[1]
     company = None
     if not is_common_email_provider(domain):

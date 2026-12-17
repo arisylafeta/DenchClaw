@@ -1,6 +1,6 @@
 import unittest
 
-from stock_opportunity_marketplace_sync import bundle_links, details_v1, new_listings, plan, stock_row
+from stock_opportunity_marketplace_sync import bundle_links, details_v1, is_individual_seller, new_listings, plan, stock_row
 
 
 class Plan(unittest.TestCase):
@@ -58,6 +58,13 @@ class Plan(unittest.TestCase):
                     {"id": "m2", "listing_specs": [{"metadata_json": {"sourceUnits": [{"sourceReference": "12090971"}]}}]}]
         self.assertEqual(bundle_links(listings, {"12090971": ["s1"]}, {"m1": "deal1"}), [("s1", "deal1")])
 
+    def test_free_mail_sellers_are_individuals_unless_the_name_is_a_business(self):
+        self.assertTrue(is_individual_seller("nickcowen2@gmail.com", "Nick Cowen"))
+        self.assertTrue(is_individual_seller("x@hotmail.co.uk", None))
+        self.assertFalse(is_individual_seller("dermot.dickson@outlook.com", "Affordable Off Grid Energy Ltd"))
+        self.assertFalse(is_individual_seller("1324828471@qq.com", "GUANGDONG REDX ELECTRICAL TECHNOLOGY LIMITED"))
+        self.assertFalse(is_individual_seller("jm@gmail.com", "Jm autospares"))
+        self.assertFalse(is_individual_seller("sales@arcadecycles.com", "Alex Smith"))
 
 if __name__ == "__main__":
     unittest.main()
