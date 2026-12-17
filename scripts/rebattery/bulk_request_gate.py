@@ -1,6 +1,6 @@
 """Gate for marketplace sourcing requests: only a genuine bulk purchase becomes a Bulk Trades request.
 
-A request passes when it is (1) big enough: at least 300 kWh, or a stated budget of at least EUR 20k, (2) a request
+A request passes when it is (1) big enough: at least 400 kWh, or a stated budget of at least EUR 20k, (2) a request
 to buy batteries, not documents or a repair, and (3) from a real buyer: a well-formed, non-disposable address whose
 domain receives mail. Anything else stays on the buyer's profile as interest only. A request whose size cannot be
 worked out does not pass. Pure functions; the mail-domain check is injected so tests run offline.
@@ -8,7 +8,7 @@ worked out does not pass. Pure functions; the mail-domain check is injected so t
 import re
 import subprocess
 
-MIN_KWH = 300
+MIN_KWH = 400  # the bulk line agreed 15 Dec 2026: 400 kWh, or EUR 20k when priced
 MIN_VALUE_EUR = 20_000
 EUR_PER_KWH_ESTIMATE = 25  # used only to show an estimated value; it never lets a request through on its own
 TO_EUR = {"EUR": 1.0, "GBP": 1.15, "USD": 0.86}
