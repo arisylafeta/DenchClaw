@@ -116,7 +116,9 @@ def test_researched_and_estimated_asks_are_not_stated():
     researched = di.build_header({**ASK, "source_kind": "research", "max_price": 5, "price_currency": "EUR", "price_unit": "kWh"}, [])
     assert "basis" not in researched and "price_rule" not in researched  # the channel makes it researched in the database
     inferred = di.build_header({**ASK, "basis": "estimated", "source_quote": None}, [])
-    assert inferred["basis"] == "inferred" and inferred["evidence_quote"].startswith("Estimated from:")
+    assert "basis" not in inferred and "evidence_quote" not in inferred  # the database decides; no quote is made up
+    assert inferred["evidence_url"] == "https://mail/m1"
+    assert di.build_header({**ASK, "request_basis": "inferred"}, [])["basis"] == "inferred"
     assert "price_rule" not in di.build_header({**ASK, "basis": "estimated", "max_price": 5, "price_currency": "EUR",
                                                 "price_unit": "kWh"}, [])
 
@@ -267,3 +269,30 @@ def test_a_catalogue_product_that_does_not_exist_is_dropped_not_an_error(cur):
     request = cur.fetchone()["r"]
     [line] = lines_of(cur, request["request_id"])
     assert line["catalogue_id"] is None
+
+
+@needs_db
+def test_an_estimated_row_becomes_a_researched_request_with_its_line_archived(cur):
+    import psycopg2
+    _row, result = make(cur, kind="standing", needed_by=None, basis="estimated", source_quote=None)
+    cur.execute("select basis, evidence_url from crm_demand_requests where id = %s", (result["request_id"],))
+    req = cur.fetchone()
+    assert (req["basis"], req["evidence_url"]) == ("researched", "https://mail/m1")
+    first = lines_of(cur, result["request_id"])[0]
+    assert (first["demand_status"], first["demand_status_reason"]) == ("archived", "research")
+    cur.execute("savepoint s")  # no URL and no quote: 143's clear error, never a quiet "stated"
+    with pytest.raises(psycopg2.errors.CheckViolation, match="evidence_url"):
+        make(cur, kind="standing", needed_by=None, basis="estimated", source_quote=None, source_url=None)
+    cur.execute("rollback to savepoint s")
+
+
+@needs_db
+def test_an_ordinary_row_stays_stated_and_open_and_an_explicit_header_basis_wins(cur):
+    _row, result = make(cur)
+    cur.execute("select basis from crm_demand_requests where id = %s", (result["request_id"],))
+    assert cur.fetchone()["basis"] == "stated"
+    assert lines_of(cur, result["request_id"])[0]["demand_status"] == "open"
+    _row, result = make(cur, kind="standing", needed_by=None, basis="estimated", request_basis="stated")
+    cur.execute("select basis from crm_demand_requests where id = %s", (result["request_id"],))
+    assert cur.fetchone()["basis"] == "stated"
+    assert lines_of(cur, result["request_id"])[0]["demand_status"] == "open"

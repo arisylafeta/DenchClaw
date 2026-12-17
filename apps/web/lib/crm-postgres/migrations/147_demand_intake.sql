@@ -9,7 +9,7 @@
 --       one request and its lines, in one call. Header keys: company_id, person_id, total_quantity, batch_rule,
 --       price_rule, needed_by, conditions, channel, channel_detail, evidence_url, evidence_quote, owner, asked_on,
 --       follows_request_id, basis, evidence_checked_on, source_key. Basis and its evidence rule are 143's: the
---       default comes from demand_basis_for_channel, the insert-only trigger refuses a researched request without
+--       default comes from demand_basis_for_line (channel, and line 1's spec: a row marked estimated is researched), the insert-only trigger refuses a researched request without
 --       evidence_url or an inferred one without evidence_quote, and a new open line under a researched or inferred
 --       request is archived (reason research). This function repeats none of that; it only lets line 1 supply the
 --       evidence. What the header leaves out comes from line 1 (buyer, channel from the source, evidence, asked on,
@@ -161,7 +161,8 @@ begin
     coalesce(nullif(h->>'evidence_quote', ''), first_line.source_quote),
     coalesce(nullif(h->>'owner', ''), 'Alex'), nullif(h->>'follows_request_id', ''),
     coalesce((h->>'asked_on')::date, first_line.observed_on), skey,
-    nullif(h->>'basis', ''), (h->>'evidence_checked_on')::date)
+    coalesce(nullif(h->>'basis', ''), demand_basis_for_line(req_channel, first_line.spec || bulk_demand_moved_spec(first_line))),
+    (h->>'evidence_checked_on')::date)
   returning * into req;
   for line in select value from jsonb_array_elements(p_lines) loop
     result := result || demand_line_insert(req.id, case when jsonb_array_length(result) = 0 then ref0 end, line);

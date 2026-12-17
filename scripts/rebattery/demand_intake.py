@@ -165,15 +165,21 @@ def repeat_candidate(row):
     return None
 
 
+def buyers_own_word(row):
+    """True when the ask is the buyer's own words, not research or an estimate. One reading of the row for the price
+    rule and the evidence quote. The database decides the stored basis (143: demand_basis_for_line)."""
+    return row.get("basis") != "estimated" and row.get("source_kind") != "research"
+
+
 def build_header(row, lines):
     """The request header: what the ask says about the whole request. Anything left out the database function
     fills from line 1 (buyer, channel from the source, asked on, needed by)."""
-    # Basis is the database's (143: researched for the research channel, else stated); only a row marked estimated says
-    # something else. The two checks below read the same fact: is this the buyer's own word?
-    inferred = row.get("basis") == "estimated"
-    stated = not inferred and row.get("source_kind") != "research"
+    # The stored basis is the database's call (143), from the channel and line 1's spec. The header names one only when
+    # the source row states a request basis explicitly (its own "request_basis", not the line's legacy "estimated").
+    stated = buyers_own_word(row)
+    explicit = row.get("request_basis")
     source_id = row.get("source_id")
-    header = {"basis": "inferred" if inferred else None,
+    header = {"basis": explicit if explicit in ("stated", "researched", "inferred") else None,
               "source_key": f"{row['source_kind']}:{source_id}" if source_id and row.get("source_kind") else None}
     ctx_owner = (row.get("context") or {}).get("owner")
     header["owner"] = ctx_owner if ctx_owner in OWNERS else None
@@ -193,8 +199,6 @@ def build_header(row, lines):
     header["channel_detail"] = detail or None
     header["evidence_url"] = row.get("source_url")
     header["evidence_quote"] = row.get("source_quote") or (row.get("wants") if stated else None)
-    if inferred:
-        header["evidence_quote"] = row.get("source_quote") or f"Estimated from: {row.get('wants')}"
     return {k: v for k, v in header.items() if v is not None}
 
 
