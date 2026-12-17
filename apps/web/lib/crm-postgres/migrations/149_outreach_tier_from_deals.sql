@@ -20,8 +20,9 @@
 --                                                                   customer note a paid marketplace deal leaves (until
 --                                                                   a person unticks Customer)
 --   D2     full scope: engaged, contact and location known          contact and location, and a key account, a signed or
---                                                                   invoiced deal, a filled ("bought from us") line with no
---                                                                   deal on record, or an open standing (repeat) line
+--                                                                   invoiced deal, a filled line (bought from us, became
+--                                                                   a trade, sold) with no deal on record, or an open
+--                                                                   standing (repeat) line
 --   D3     asked us for something, or replied                       an open, filled or not-filled demand line and a contact,
 --                                                                   or a key account, signed deal or bought line without
 --                                                                   contact or location
@@ -110,7 +111,7 @@ select t.*,
        else concat_ws('; ',
               case when t.key_account then 'Key account' end,
               case when t.deals_signed > 0 then 'Signed deal, not yet paid (' || t.deals_signed || ')' end,
-              case when t.lines_bought > 0 then 'Line closed as bought from us, no deal on record' end,
+              case when t.lines_bought > 0 then 'Line filled, no deal on record' end,
               case when t.lines_standing > 0 then 'Standing demand (' || t.lines_standing || ')'
                    when t.products_asked > 0 and t.has_contact then
                      'Asked us ' || t.requests_asked || case when t.requests_asked = 1 then ' time, ' else ' times, ' end

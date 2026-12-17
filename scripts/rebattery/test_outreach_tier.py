@@ -208,7 +208,7 @@ def test_a_not_filled_line_still_shows_they_asked_but_an_archived_one_does_not(c
 def test_a_line_closed_as_bought_with_no_deal_is_d2_and_says_so(cur):
     buyer = company(cur)
     listing(cur, buyer, demand_status="filled", closed_reason="bought_from_us")
-    assert evidence(cur, buyer) == ("D2", "Line closed as bought from us, no deal on record")
+    assert evidence(cur, buyer) == ("D2", "Line filled, no deal on record")
 
 
 def test_an_archived_duplicate_that_kept_bought_from_us_is_not_a_fill(cur):
