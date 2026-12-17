@@ -30,7 +30,7 @@
 -- A standing or Said line is one row per buyer and product, so two lines naming the same product share it and it keeps the
 -- first writer's demand_id. When that writer closes, buyer_interest_hand_over() gives the row to another live line that
 -- merged into it instead of deleting it.
--- Standing, the buyer's last confirmation and dates come from demand_is_standing, demand_last_confirmed and demand_date (143).
+-- Standing, the buyer's last word (demand_last_word), the 3 month rule (demand_reconfirm_after) and dates come from 143.
 -- A sync failure still goes to buyer_interest_sync_errors through the trigger and never breaks the parent write.
 -- Existing lines are not touched until their request is synced again: run scripts/rebattery/backfill_buyer_interest.py
 -- (preview first, --i-have-approval on production) to bring them in line. Needs migration 143. Additive and idempotent;
@@ -51,15 +51,6 @@ create index if not exists buyer_interest_closed_expiry_idx on buyer_interest (e
 -- the matches (demand_v.basis through this function), so no reader repeats it.
 create or replace function demand_basis_is_stated(basis text) returns boolean language sql immutable as $$
   select coalesce(basis, 'stated') = 'stated'
-$$;
-
--- The buyer's last word on a line: its first date, the spec's confirmation, the line's last confirmation and a repeat
--- confirmation. The wants sync (last_seen) and the supply matches (standing freshness) both read this one function, so
--- the 3 month rule is judged on one date. demand_v.last_confirmed_on is only the stored column (143 sets it once, on
--- insert), so it is not read for this.
-create or replace function demand_last_word(l crm_bulk_listings) returns date language sql stable as $$
-  select greatest(coalesce(l.observed_on, l.created_at::date, current_date),
-    demand_last_confirmed(l.observed_on, l.spec, l.context), l.last_confirmed_on, l.repeat_confirmed_on)
 $$;
 
 -- A standing or Said row shared by several lines belongs to the first writer. Before that writer's lines are deleted,

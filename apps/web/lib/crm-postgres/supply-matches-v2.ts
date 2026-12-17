@@ -5,7 +5,7 @@ import "server-only";
 // Read only, except the Not a fit verdicts the route records.
 import { queryPg } from "../postgres";
 import { buildProductKey, keyLine, type FieldFact, type ProductKey } from "../match/product-key";
-import { compareFit, FRESHNESS, STANDING_FRESH_DAYS, type FitKeys } from "../match/ranking";
+import { compareFit, FRESHNESS, type FitKeys } from "../match/ranking";
 import { rankBuyers, shortDate, supplyFactsFromKey, type BuyerLine, type RankedBuyerRow, type ResearchBuyerRow, type RuledOutRow } from "../match/rules";
 import { countryFromText, exactnessOf, requirementFor, scoreCandidate, vocabulary, type Candidate, type Check } from "../demand-match";
 import { priceLabel } from "../bulk-demand";
@@ -77,17 +77,18 @@ async function loadStanding(companyIds: string[]): Promise<Map<string, { keyAcco
 }
 
 /**
- * What demand_v (migration 143, 145) says about each line: whether the buyer stated it and whether it is standing demand.
- * The buyer's last word is demand_last_word (145), the same function the wants sync writes last_seen from. The rules
- * live in SQL, so no reader decides them again here.
+ * What demand_v (migration 143, 145) says about each line: whether the buyer stated it, whether it is standing demand
+ * and whether its buyer is due to re-confirm. The buyer's last word and the 3 month rule are demand_last_word and
+ * demand_reconfirm_after (143), which demand_v turns into last_confirmed_on and reconfirm_due; the wants sync writes
+ * last_seen from the same function. The rules live in SQL, so no reader decides them again here.
  */
-type LineSource = { stated: boolean; standing: boolean; lastWord: string | null };
+type LineSource = { stated: boolean; standing: boolean; reconfirmDue: boolean };
 async function loadLineSources(lineIds: string[]): Promise<Map<string, LineSource>> {
   if (!lineIds.length) { return new Map(); }
-  const rows = await queryPg<{ id: string; stated: boolean; standing: boolean; last_word: string | null }>(
-    `select v.id, demand_basis_is_stated(v.basis) as stated, v.standing, demand_last_word(l)::text as last_word
-     from demand_v v join crm_bulk_listings l on l.id = v.id where v.id = any($1::text[])`, [lineIds]);
-  return new Map(rows.map((row) => [row.id, { stated: row.stated, standing: row.standing, lastWord: row.last_word }]));
+  const rows = await queryPg<{ id: string; stated: boolean; standing: boolean; reconfirm_due: boolean }>(
+    `select v.id, demand_basis_is_stated(v.basis) as stated, v.standing, v.reconfirm_due
+     from demand_v v where v.id = any($1::text[])`, [lineIds]);
+  return new Map(rows.map((row) => [row.id, { stated: row.stated, standing: row.standing, reconfirmDue: row.reconfirm_due }]));
 }
 
 /** The buyer pool: the buy box, or (with lines on) a current line of any kind but a decline. */
@@ -294,10 +295,9 @@ export async function supplyMatchesV2(listingId: string): Promise<MatchesResult 
     }
     liveDemandNames.add(row.buyer.trim().toLowerCase());
     const gap = gapOf(match.checks);
-    // A standing want is fresh for 3 months after the buyer's last word.
+    // A standing want is fresh until its buyer is due to re-confirm (demand_v.reconfirm_due).
     const standing = info.standing;
-    const confirmedDays = info.lastWord ? (Date.parse(`${asOf}T00:00:00Z`) - Date.parse(`${day(info.lastWord)}T00:00:00Z`)) / 864e5 : Infinity;
-    const freshness = standing ? (confirmedDays <= STANDING_FRESH_DAYS ? FRESHNESS.standingConfirmed : FRESHNESS.standingOlder)
+    const freshness = standing ? (info.reconfirmDue ? FRESHNESS.standingOlder : FRESHNESS.standingConfirmed)
       : FRESHNESS.open;
     // The ask's exactness (demand-match exactnessOf) and a buyer row's product tier (rules.ts) are one scale, EXACTNESS
     // (part 4, model 3, make 2, chemistry 1), so the two kinds of row compare on it directly.

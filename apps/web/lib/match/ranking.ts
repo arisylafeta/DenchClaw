@@ -13,9 +13,25 @@
 /** Exactness levels, best first. The supply side's product tier is this scale. */
 export const EXACTNESS = { part: 4, model: 3, make: 2, chemistry: 1, none: 0 } as const;
 
-const DAY = 86_400_000;
-/** A standing want is "confirmed" for 3 months after the buyer's last word. */
-export const STANDING_FRESH_DAYS = 92;
+/**
+ * A standing want is "confirmed" until 3 calendar months after the buyer's last word. This mirrors SQL
+ * demand_reconfirm_after() (migration 143), which demand_v.reconfirm_due uses for lines that come from demand_v. This
+ * copy is for buyer_interest rows, which carry only a date. It counts calendar months, as Postgres does, so it never
+ * disagrees with the SQL on a boundary day; a 92 day constant would. supply-matches-v2.test.ts compares the two.
+ */
+export const STANDING_FRESH_MONTHS = 3;
+
+/** The date `months` calendar months before asOf (YYYY-MM-DD), clamped to the month's end like Postgres date - interval. */
+export function monthsBefore(asOf: string, months: number): string {
+  const [y, m, d] = day10(asOf).split("-").map(Number);
+  const target = new Date(Date.UTC(y, m - 1 - months, 1));
+  const last = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate();
+  target.setUTCDate(Math.min(d, last));
+  return target.toISOString().slice(0, 10);
+}
+
+/** True when the buyer's last word is old enough for a re-confirm (same rule as demand_v.reconfirm_due). */
+export const standingReconfirmDue = (lastWord: string, asOf: string) => day10(lastWord) <= monthsBefore(asOf, STANDING_FRESH_MONTHS);
 
 /** Freshness classes, best first. */
 export const FRESHNESS = {
@@ -33,8 +49,8 @@ export function freshnessOf(line: FreshnessLine, asOf: string): number {
   switch (line.kind) {
     case "ask": return FRESHNESS.open;
     case "standing": {
-      const age = (Date.parse(`${day10(asOf)}T00:00:00Z`) - Date.parse(`${day10(line.lastSeen)}T00:00:00Z`)) / DAY;
-      return Number.isFinite(age) && age <= STANDING_FRESH_DAYS ? FRESHNESS.standingConfirmed : FRESHNESS.standingOlder;
+      const seen = day10(line.lastSeen);
+      return /^\d{4}-\d{2}-\d{2}$/.test(seen) && !standingReconfirmDue(seen, asOf) ? FRESHNESS.standingConfirmed : FRESHNESS.standingOlder;
     }
     case "saved_search": return FRESHNESS.savedSearch;
     // What the buyer said in reply to an offer, and what they bought from a listing of ours: past, stated facts.

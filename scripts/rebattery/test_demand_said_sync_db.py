@@ -189,5 +189,8 @@ def test_the_last_word_function_is_what_the_sync_writes_as_last_seen(cur):
     cur.execute("update crm_bulk_listings set repeat_confirmed_on = '2026-12-05' where id = %s", (lid,))
     cur.execute("select demand_last_word(l)::text from crm_bulk_listings l where id = %s", (lid,))
     assert cur.fetchone()[0] == "2026-12-05"
+    # demand_v shows the same date, so the screens and the sync cannot disagree
+    cur.execute("select last_confirmed_on::text from demand_v where id = %s", (lid,))
+    assert cur.fetchone()[0] == "2026-12-05"
     cur.execute("select last_seen::text from buyer_interest where demand_id = %s", (lid,))
     assert cur.fetchone()[0] == "2026-12-05"
