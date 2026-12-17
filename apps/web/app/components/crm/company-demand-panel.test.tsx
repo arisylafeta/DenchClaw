@@ -9,7 +9,7 @@ const line = (patch: Partial<DemandLine>): DemandLine => ({
   id: "l1", ref: "W-0001", request_id: "r1", request_ref: "W-0001", line_no: 1, buyer: "Buyer", company_id: "co_1", persona: null, owner: "Alex",
   email: null, location: null, wants: "Leaf 40 kWh packs", total_quantity: null, batch_rule: null, price_rule: null,
   quantity: null, qty_unit: null, qty_total: null, remaining_qty: null, filled_qty: null, size: "small", standing: false, repeat: false,
-  ceiling: null, volume: null, asked_on: "2026-12-01", last_confirmed_on: null, last_offered_on: null, deals_paid: 0, status: "open",
+  ceiling: null, volume: null, asked_on: "2026-12-01", last_confirmed_on: null, reconfirm_due: false, last_offered_on: null, deals_paid: 0, status: "open",
   status_reason: null, filled_short: false, closed_on: null, stage: "New", waiting_on: null, waiting_since: null,
   matches: { live: 0, best: null, covers: null, needed: null }, checked_at: null, basis: "stated", channel: null, channel_detail: null,
   evidence_url: null, evidence_quote: null, evidence_checked_on: null, source: null, search: "", ...patch,
@@ -80,7 +80,7 @@ describe("company demand panel", () => {
 
   it("repeat lines: Repeat not confirmed, amber when stale, dates in one format", async () => {
     serve([
-      line({ id: "c", request_id: "r2", standing: true, repeat: false, wants: "Standing C", last_confirmed_on: "2020-01-05", asked_on: "2019-03-02" }),
+      line({ id: "c", request_id: "r2", standing: true, repeat: false, wants: "Standing C", last_confirmed_on: "2020-01-05", reconfirm_due: true, asked_on: "2019-03-02" }),
     ]);
     render(<Page lines={[]} />);
     await screen.findByText("Standing C");

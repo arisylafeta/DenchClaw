@@ -8,7 +8,7 @@ const line = (patch: Partial<DemandLine>): DemandLine => ({
   id: "l1", ref: "W-0001", request_id: "r1", request_ref: "W-0001", line_no: 1, buyer: "Buyer", company_id: null, persona: null, owner: "Alex",
   email: null, location: null, wants: "Leaf 40 kWh packs", total_quantity: null, batch_rule: null, price_rule: null,
   quantity: null, qty_unit: null, qty_total: null, remaining_qty: null, filled_qty: null, size: "small", standing: false, repeat: false,
-  ceiling: null, volume: null, asked_on: "2026-12-01", last_confirmed_on: null, last_offered_on: null, deals_paid: 0, status: "open",
+  ceiling: null, volume: null, asked_on: "2026-12-01", last_confirmed_on: null, reconfirm_due: false, last_offered_on: null, deals_paid: 0, status: "open",
   status_reason: null, filled_short: false, closed_on: null, stage: "New", waiting_on: null, waiting_since: null,
   matches: { live: 0, best: null, covers: null, needed: null }, checked_at: null, basis: "stated", channel: null, channel_detail: null,
   evidence_url: null, evidence_quote: null, evidence_checked_on: null, source: null, search: "", ...patch,
@@ -91,18 +91,16 @@ describe("labels", () => {
     expect(formatDay("soon", today)).toBe("");
   });
 
-  it("marks a standing line amber after 3 months and flags one not yet confirmed Repeat", () => {
+  it("formats the last confirmation and flags one not yet confirmed Repeat", () => {
     const today = new Date("2026-12-17T10:00:00Z");
     expect(confirmedState(line({ repeat: true, last_confirmed_on: "2026-11-27" }), today)).toEqual({ text: "27 Nov", stale: false, review: false });
-    expect(confirmedState(line({ repeat: true, last_confirmed_on: "2026-07-30" }), today).stale).toBe(true);
-    expect(confirmedState(line({ repeat: false, last_confirmed_on: null }), today)).toEqual({ text: "Never", stale: true, review: true });
+    expect(confirmedState(line({ repeat: false, last_confirmed_on: null, reconfirm_due: true }), today)).toEqual({ text: "Never", stale: true, review: true });
   });
 
-  it("uses reconfirm_due when the row has it, else the 3-month date check", () => {
+  it("is amber exactly when demand_v says the line is due for re-confirming, whatever the date", () => {
     const today = new Date("2026-12-17T10:00:00Z");
     expect(confirmedState(line({ repeat: true, last_confirmed_on: "2026-11-27", reconfirm_due: true }), today).stale).toBe(true);
     expect(confirmedState(line({ repeat: true, last_confirmed_on: "2020-01-01", reconfirm_due: false }), today).stale).toBe(false);
-    expect(confirmedState(line({ repeat: true, last_confirmed_on: "2020-01-01", reconfirm_due: null }), today).stale).toBe(true);
   });
 
   it("names outcomes and reasons", () => {

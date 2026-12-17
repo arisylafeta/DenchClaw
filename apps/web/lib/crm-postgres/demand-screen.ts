@@ -7,6 +7,7 @@ import type { CompanyStrip, DemandLine, DemandView, LineSize, LineStatus } from 
 import { budgetLabel, toWant, wantsSql, type WantRow } from "./demand-tracker";
 
 type LineRow = WantRow & {
+  reconfirm_due: boolean | null;
   request_id: string | null; request_ref: string | null; line_no: number | null; company_id: string | null; persona: string | null;
   buyer_name: string | null; owner_v: string | null; total_quantity: string | null; batch_rule: string | null; price_rule: string | null;
   quantity_text: string | null; qty_unit: string | null; qty_total: string | null; remaining_qty: string | null; filled_qty: string | null;
@@ -24,7 +25,7 @@ const BASE_SELECT = `,
     coalesce(dv.qty_max, dv.qty_min)::text as qty_total, dv.remaining_qty::text, dv.filled_qty::text,
     dv.size, dv.standing, dv.repeat, dv.price_ceiling::text, dv.price_currency, dv.price_unit as price_unit_v,
     dv.volume_per_month as volume, dv.volume_unit, to_char(dv.asked_on, 'YYYY-MM-DD') as asked,
-    to_char(dv.last_confirmed_on, 'YYYY-MM-DD') as confirmed, to_char(dv.last_offered_on, 'YYYY-MM-DD') as offered,
+    to_char(dv.last_confirmed_on, 'YYYY-MM-DD') as confirmed, to_char(dv.last_offered_on, 'YYYY-MM-DD') as offered, dv.reconfirm_due,
     dv.deals_paid, dv.demand_status, dv.demand_status_reason as reason, coalesce(dv.filled_short, false) as filled_short,
     to_char(dv.updated_at, 'YYYY-MM-DD') as closed_on,
     concat_ws(' ', dv.makes::text, dv.models::text, dv.part_numbers::text, dv.kwh_min, dv.kwh_max, dv.product_family, dv.generation) as search,
@@ -47,7 +48,7 @@ export function toLine(row: LineRow): DemandLine {
     qty_total: num(row.qty_total), remaining_qty: num(row.remaining_qty), filled_qty: num(row.filled_qty),
     size: (["bulk", "small"].includes(row.size) ? row.size : "unknown") as LineSize, standing: row.standing, repeat: row.repeat,
     ceiling: budgetLabel(num(row.price_ceiling), row.price_currency, row.price_unit_v), volume,
-    asked_on: row.asked, last_confirmed_on: row.confirmed, last_offered_on: row.offered, deals_paid: row.deals_paid,
+    asked_on: row.asked, last_confirmed_on: row.confirmed, last_offered_on: row.offered, deals_paid: row.deals_paid, reconfirm_due: row.reconfirm_due === true,
     status: row.demand_status as LineStatus, status_reason: row.reason, filled_short: row.filled_short, closed_on: row.closed_on,
     stage: want.stage, waiting_on: want.waiting_on, waiting_since: want.waiting_since, matches: want.matches,
     checked_at: want.checked_at, search: row.search ?? "",
