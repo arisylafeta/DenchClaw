@@ -1,8 +1,11 @@
 // The shape both Matches tabs read: a supply listing's ranked buyers and a request's ranked supply are the same
 // rows, so the client has one list, one header and one set of actions. Shared by the server functions and the tab.
 
-/** Why a row is here. `live ask` is an open request for this product; the rest name where the stock sits. */
-export type MatchTag = "live ask" | "our listing" | "marketplace" | "unlisted stock" | "lead";
+/**
+ * Why a row is here. `live ask` is an open request for this product, `standing` a standing want, `asked before` a request
+ * that closed within 18 months, `researched` a want the buyer did not state; the rest name where the stock sits.
+ */
+export type MatchTag = "live ask" | "standing" | "asked before" | "researched" | "our listing" | "marketplace" | "unlisted stock" | "lead";
 
 /** The offer this row already became, if any. */
 export type MatchOffer = {

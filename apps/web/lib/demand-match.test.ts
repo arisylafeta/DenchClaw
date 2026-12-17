@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Demand } from "./bulk-demand";
-import { bestLine, bySeller, cellCodes, cellMiss, isPartCode, unitRange, makeAndModel, makerWord, mergeSupplyDuplicates, fewestSellers, kwhFromText, matchDemand, requestCodeHit, requirementFor, scoreCandidate, sellerKey, statedUnits, type Candidate } from "./demand-match";
+import { exactnessOf, isGenericAsk, bestLine, bySeller, cellCodes, cellMiss, isPartCode, unitRange, makeAndModel, makerWord, mergeSupplyDuplicates, fewestSellers, kwhFromText, matchDemand, requestCodeHit, requirementFor, scoreCandidate, sellerKey, statedUnits, type Candidate } from "./demand-match";
 
 vi.mock("server-only", () => ({}));
 
@@ -397,5 +397,34 @@ describe("review fixes (v4 slice 1)", () => {
     // A Murata line on a Sony request is the same maker, not a miss.
     const sony = requirementFor(demand({ wants: "Sony VTC6 18650 cells", spec: { formats: ["Cells"], cell_makers: ["Sony"] } }));
     expect(cellMiss(sony, unit({ format: "Cells", make: "Murata", title: "Murata 18650 cells" }))).toBeNull();
+  });
+});
+
+describe("ranking inputs (matching and ranking, 17 Dec)", () => {
+  const vocab = new Set(["hyundai", "kona", "electric", "tesla", "model"]);
+  const score = (ask: Partial<Demand>, candidate: Candidate) => {
+    const req = requirementFor(demand(ask), vocab);
+    return { req, match: scoreCandidate(req, candidate) };
+  };
+
+  it("rates a part code above a model above a make", () => {
+    const part = score({ wants: "Hyundai pack SU001B5189", product_family: "SU001B5189" }, kona({ partNumber: "SU001B5189" }));
+    const model = score({ product_family: "Hyundai Kona 64kWh pack", wants: "Kona packs" }, kona());
+    const make = score({ wants: "Tesla packs" }, unit({ make: "Tesla", model: "Model S", title: "Tesla Model S pack", kwh: 85 }));
+    expect(exactnessOf(part.req, part.match!)).toBe(4);
+    expect(exactnessOf(model.req, model.match!)).toBe(3);
+    expect(exactnessOf(make.req, make.match!)).toBe(2);
+  });
+
+  it("treats an ask with no make, model, part code or chemistry as generic", () => {
+    expect(isGenericAsk(requirementFor(demand({ wants: "any battery packs, 20 units" }), vocab))).toBe(true);
+    expect(isGenericAsk(requirementFor(demand({ wants: "LFP packs" }), vocab))).toBe(false);
+    expect(isGenericAsk(requirementFor(demand({ wants: "Kona packs" }), vocab))).toBe(false);
+  });
+
+  it("labels a price gap in euro and still returns the unit", () => {
+    const { match } = score({ wants: "Kona packs", max_price: 4000, price_currency: "EUR", price_unit: "pack" }, kona({ price: 4300 }));
+    expect(match).not.toBeNull();
+    expect(match!.checks.find((check) => check.key === "price")!.detail).toContain("EUR 300 over ceiling");
   });
 });

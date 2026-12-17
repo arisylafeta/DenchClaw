@@ -1,3 +1,4 @@
+import { freshnessOf, FRESHNESS, priceGapLabel } from "./ranking";
 import { describe, expect, it } from "vitest";
 import { buildProductKey } from "./product-key";
 import {
@@ -608,33 +609,57 @@ describe("buyer interest lines as evidence", () => {
 
     const priced = (value: number, basis = "paid") => ({ dossier: { frontmatter: { products: [], price: [{ eur_per_kwh: value, basis, seen: "2026-01-01" }] }, body: "" } });
 
-    it("breaks a tier tie on price first, then line kind, then recency, ahead of stage", () => {
+    it("breaks a tier tie on freshness first, then the buyer, then recency, then price, ahead of stage", () => {
       const standing = plain("standing", [line({ kind: "standing" })], { stage: "Customer", ...priced(99) });
       const bought = plain("bought", [line({ kind: "bought" })], { stage: "Contacted" });
       const askOld = plain("ask-old", [line({ kind: "ask", lastSeen: "2026-09-01" })]);
       const askNew = plain("ask-new", [line({ kind: "ask", lastSeen: "2026-11-01" })]);
-      // The one with a price comes first even though its line kind is the weakest; the rest fall back to kind, then recency.
-      expect(order([standing, askOld, bought, askNew])).toEqual(["standing", "bought", "ask-new", "ask-old"]);
+      // Open asks lead (newest first), then standing, then what was bought: a price never lifts an older want above a fresher one.
+      expect(order([standing, askOld, bought, askNew])).toEqual(["ask-new", "ask-old", "standing", "bought"]);
     });
 
-    it("lets a line buyer with a worse price fit fall below a no-line buyer with a better one", () => {
-      const toyota = { chemistries: ["NMC"], formats: ["Packs"], makes: ["Toyota"] };
-      const saved = plain("saved", [line({ kind: "saved_search", productKey: "broad:toyota-nmc-packs" })], { profile: toyota });
-      const noLine = plain("no-line", null, { profile: toyota, ...priced(99) });
-      expect(order([saved, noLine])).toEqual(["no-line", "saved"]);
+    it("ranks the buyer after freshness: key account, then D tier, then fills history", () => {
+      const ask = (id: string, standing: { keyAccount?: boolean; dTier?: string | null; fills?: number }) =>
+        ({ ...plain(id, [line({ kind: "ask", lastSeen: "2026-11-01" })]), standing });
+      expect(order([ask("fills", { fills: 3 }), ask("d2", { dTier: "D2" }), ask("d1", { dTier: "D1" }), ask("key", { keyAccount: true }), ask("none", {})]))
+        .toEqual(["key", "d1", "d2", "fills", "none"]);
+      // A standing buyer who is a key account still ranks below an open ask from an unknown buyer.
+      const standingKey = { ...plain("standing-key", [line({ kind: "standing", lastSeen: "2026-11-01" })]), standing: { keyAccount: true } };
+      expect(order([standingKey, ask("none", {})])).toEqual(["none", "standing-key"]);
+    });
+
+    it("ranks asked before below standing, and a researched want below every stated one", () => {
+      const askedBefore = plain("asked-before", [line({ kind: "ask", closedOn: "2026-06-01", lastSeen: "2026-05-01" })]);
+      const standingOld = plain("standing-old", [line({ kind: "standing", lastSeen: "2026-03-01" })]);
+      const researched = plain("researched", [line({ kind: "inferred", lastSeen: "2026-11-20" })]);
+      expect(order([researched, askedBefore, standingOld])).toEqual(["standing-old", "asked-before"]);
+      expect(freshnessOf({ kind: "ask", lastSeen: "2026-05-01", closedOn: "2026-06-01" }, AS_OF_LIVE)).toBe(FRESHNESS.askedBefore);
+      expect(freshnessOf({ kind: "standing", lastSeen: "2026-11-01" }, AS_OF_LIVE)).toBe(FRESHNESS.standingConfirmed);
+      expect(freshnessOf({ kind: "inferred", lastSeen: "2026-11-01" }, AS_OF_LIVE)).toBe(FRESHNESS.researched);
+    });
+
+    it("never lists a line that names no make, model, part number or chemistry", () => {
+      const generic = plain("generic", [line({ kind: "ask", productKey: "broad:any-packs" })]);
+      expect(lineEvidence(lot, generic, AS_OF_LIVE).tier).toBe(0);
+    });
+
+    it("lets a price gap label a row without hiding or lowering a fresher want", () => {
+      expect(priceGapLabel(1300, 1000)).toBe("EUR 300 over ceiling");
+      expect(priceGapLabel(900, 1000)).toBe("EUR 100 under ceiling");
+      expect(priceGapLabel(null, 1000)).toBeNull();
     });
 
     it("ignores an inferred line when breaking ties, but not for the tier", () => {
       const inferred = plain("inferred", [line({ kind: "inferred", productKey: "part:SU001B5189", lastSeen: "2026-11-10" })], { stage: "Contacted" });
       const ask = plain("ask", [line({ kind: "ask", lastSeen: "2026-01-01" })], { stage: "Contacted" });
-      expect(lineEvidence(lot, inferred, AS_OF_LIVE)).toMatchObject({ tier: 4, kindRank: 0, recency: 0 });
+      expect(lineEvidence(lot, inferred, AS_OF_LIVE)).toMatchObject({ tier: 4, freshness: 0, recency: 0 });
       expect(order([inferred, ask])).toEqual(["ask"]);
       expect(rankBuyers(supplies, [inferred, ask], { asOf: AS_OF_LIVE, key }).research.map((row) => row.companyId)).toEqual(["inferred"]);
       const mixed = plain("mixed", [
         line({ kind: "inferred", productKey: "part:SU001B5189", lastSeen: "2026-11-10" }),
         line({ kind: "interest", productKey: "broad:toyota-nmc-packs", lastSeen: "2026-03-01" }),
       ]);
-      expect(lineEvidence(lot, mixed, AS_OF_LIVE)).toMatchObject({ tier: 4, kindRank: 2, recency: 20260301 });
+      expect(lineEvidence(lot, mixed, AS_OF_LIVE)).toMatchObject({ tier: 4, freshness: 2, recency: 20260301 });
     });
 
     it("keeps today's order among buyers with no fitting line", () => {
@@ -678,19 +703,25 @@ describe("buyer interest lines as evidence", () => {
       expect(row.fits).toMatch(/^Same model or platform: .*\. Also: Saved search: /);
     });
 
-    it("adds a check when the buyer declined this product before", () => {
+    it("blocks the same offer when the buyer declined this lot's own product, with the reason", () => {
       const declined = plain("d", [
         line({ kind: "declined", productKey: "part:SU001B5189", lastSeen: "2026-08-20", declineReason: "price too high" }),
         line({ kind: "ask", productKey: "part:SU001B5189", lastSeen: "2026-10-01" }),
       ]);
-      const row = rankBuyers(supplies, [declined], { asOf: AS_OF_LIVE, key }).ranked[0];
-      expect(row.checks).toContain("Declined on 20 Aug: price too high");
-      const named = plain("n", [line({ kind: "declined", productKey: "part:SU001B5189", make: "Panasonic", model: "NCR2170M", lastSeen: "2026-10-24", declineReason: "needs wire bonding" })]);
-      expect(rankBuyers(supplies, [named], { asOf: AS_OF_LIVE, key }).ranked[0].checks).toContain("Declined Panasonic NCR2170M on 24 Oct: needs wire bonding");
-      // A decline never counts as evidence of interest, and a broad decline adds nothing.
-      const onlyDeclined = plain("e", [line({ kind: "declined", productKey: "part:SU001B5189" }), line({ kind: "declined", productKey: "broad:nmc-packs" })]);
-      expect(rankBuyers(supplies, [onlyDeclined], { asOf: AS_OF_LIVE, key }).ranked[0].productTier).toBe(1);
-      expect(lineEvidence(lot, plain("f", [line({ kind: "declined", productKey: "broad:nmc-packs" })]), AS_OF_LIVE).declined).toBeNull();
+      const result = rankBuyers(supplies, [declined], { asOf: AS_OF_LIVE, key });
+      expect(result.ranked).toEqual([]);
+      expect(result.ruledOut).toMatchObject([{ companyId: "d", code: "declined", text: "price too high", seen: "2026-08-20" }]);
+    });
+
+    it("adds a check, but does not block, for a decline on a broader key; a broad decline adds nothing", () => {
+      const named = plain("n", [
+        line({ kind: "declined", productKey: "model:toyota-proace", make: "Toyota", model: "Proace", lastSeen: "2026-10-24", declineReason: "needs wire bonding" }),
+        line({ kind: "ask", productKey: "part:SU001B5189", lastSeen: "2026-10-01" }),
+      ]);
+      const row = rankBuyers(supplies, [named], { asOf: AS_OF_LIVE, key }).ranked[0];
+      expect(row?.checks).toContain("Declined Toyota Proace on 24 Oct: needs wire bonding");
+      const onlyDeclined = plain("e", [line({ kind: "declined", productKey: "broad:nmc-packs" })]);
+      expect(lineEvidence(lot, onlyDeclined, AS_OF_LIVE).declined).toBeNull();
     });
   });
 

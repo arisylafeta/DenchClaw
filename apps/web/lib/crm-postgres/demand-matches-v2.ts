@@ -4,7 +4,7 @@ import "server-only";
 // marketplace and unlisted supplier stock, with the same unit never counted twice. Reuses the product key and the
 // demand-side scorer, so one unit of stock is judged the same way everywhere.
 import { queryPg } from "../postgres";
-import { requestCodeHit, requirementFor, scoreCandidate, vocabulary, type Candidate, type Match, type Requirement } from "../demand-match";
+import { exactnessOf, isGenericAsk, requestCodeHit, requirementFor, scoreCandidate, vocabulary, type Candidate, type Match, type Requirement } from "../demand-match";
 import { askFor, countryName, fitMarks, holdsLine, rowCountry, sourceLine, unitsPhrase } from "../match/fit-marks";
 import { groupStock, groupSummary, packIdentities, type GroupInput, type IdentityInput, type PackIdentity, type StockExtra } from "../match/stock-groups";
 import { supplierView, type RowCandidates } from "../match/supplier-groups";
@@ -428,12 +428,20 @@ export async function demandMatchesV2(demandId: string, preview: { lines?: unkno
   // One requirement per request, from the same vocabulary the demand tab already uses: what a seller writes in a
   // make or model. Stock rows are then judged against it, never allowed to redefine the ask.
   const requirement = requirementFor(demand, vocabulary(candidates));
+  // An ask with no make, model, part code or chemistry reaches marketplace alerts only, never a person's list.
+  if (isGenericAsk(requirement)) {
+    return {
+      id: demandId, kind: "demand", lotKey: requirementView(requirement, [], demand), rows: [], considered: 0,
+      blocked: "This ask names no make, model, part number or chemistry, so it is a marketplace alert only and is not matched by hand.",
+      errors,
+    };
+  }
   // A stock line with no make is considered only when a code from the request names it; otherwise hundreds of
   // 12 V and AGM lines with no make would reach pack requests.
   const stockCandidates = stock.map(stockCandidate).filter((candidate) => candidate.make || requestCodeHit(requirement, candidate));
   const evidence = Array.isArray(demand.spec?.evidence) ? (demand.spec.evidence as string[]) : [];
 
-  type Scored = { candidate: Candidate; source: DemandSource; match: Match; missing: string[] };
+  type Scored = { candidate: Candidate; source: DemandSource; match: Match; missing: string[]; exactness: number };
   const scored: Scored[] = [];
   const consider = (candidate: Candidate, source: DemandSource) => {
     const verdict = verdicts.get(candidate.key);
@@ -445,7 +453,7 @@ export async function demandMatchesV2(demandId: string, preview: { lines?: unkno
       return;
     }
     // The match's candidate carries the honest quantity ("not stated" for a placeholder 1).
-    scored.push({ candidate: match.candidate, source, match, missing: evidenceMissing(evidence, candidate) });
+    scored.push({ candidate: match.candidate, source, match, missing: evidenceMissing(evidence, candidate), exactness: exactnessOf(requirement, match) });
   };
   for (const candidate of candidates) {
     consider(candidate, candidate.source === "marketplace" ? "marketplace" : "ourListings");
@@ -455,7 +463,10 @@ export async function demandMatchesV2(demandId: string, preview: { lines?: unkno
   }
 
   const rank = (row: Scored) => (row.missing.length ? 1 : row.match.verdict === "exact" ? 0 : 2);
-  const order = (a: Scored, b: Scored) => rank(a) - rank(b)
+  // The ranking rule (match/ranking.ts): how exactly the unit is the product asked for comes first; evidence, a firm fit
+  // and margin only order units of the same exactness. Price and quantity label the row, they never remove it.
+  const order = (a: Scored, b: Scored) => b.exactness - a.exactness
+    || rank(a) - rank(b)
     || (b.match.economics.marginPct ?? -9) - (a.match.economics.marginPct ?? -9)
     || (b.candidate.units ?? 0) - (a.candidate.units ?? 0)
     || a.candidate.title.localeCompare(b.candidate.title);

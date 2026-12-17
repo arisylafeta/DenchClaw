@@ -86,6 +86,17 @@ describe.skipIf(!TEST_URL)("supply matches pool and lines", () => {
     expect((await v2.loadBuyerLines([], TODAY)).size).toBe(0);
   });
 
+  it("reads the close date and source of a line, and key account, D tier and fills for the pool", async () => {
+    await pg.queryPg(`update buyer_interest set closed_on = null where company_id = $1`, [id("boxed")]);
+    await pg.queryPg(`update crm_companies set key_account = true, outreach_tier = 'D1' where id = $1`, [id("boxed")]);
+    await pg.queryPg(`update buyer_interest set source_refs = array['crm:demand_x'] where company_id = $1`, [id("boxed")]);
+    const lines = await v2.loadBuyerLines([id("boxed")], TODAY);
+    expect(lines.get(id("boxed"))?.[0]).toMatchObject({ closedOn: null, sourceRefs: ["crm:demand_x"] });
+    const [row] = (await pg.queryPg<{ id: string; key_account: boolean; d_tier: string; fills: number }>(v2.buyerPoolSql(true), [null, TODAY]))
+      .filter((entry) => entry.id === id("boxed"));
+    expect(row).toMatchObject({ key_account: true, d_tier: "D1", fills: 0 });
+  });
+
   it("the line read for a pool-sized set of companies uses the company_id index", async () => {
     // A table the size of production's order (100k lines over 2,000 companies) so the planner has a reason to prefer
     // the index. The companies stay in the disposable database (deleting one trips the frozen party trigger); the

@@ -240,6 +240,12 @@ export type BatchCheck = { checked: number; left: number; new_stock: WantNews[];
  * checked before and got a match they did not have: the "one just came in" news. A want's first check is not news.
  */
 export async function checkOpenWants(scope: "unchecked" | "all", limit = 200, budgetMs = 600_000): Promise<BatchCheck> {
+  const result: BatchCheck = { checked: 0, left: 0, new_stock: [], errors: [] };
+  if (scope === "all") {
+    // The daily pass also ages "asked before" lines: one that is more than 18 months past its close goes (migration 145).
+    try { await queryPg("select buyer_interest_age_demand_lines()"); }
+    catch (error) { result.errors.push(`ageing: ${error instanceof Error ? error.message : String(error)}`.slice(0, 200)); }
+  }
   const due = await queryPg<{ id: string; ref: string | null; party: string | null; summary: string; checked: boolean }>(
     `select l.id, l.ref, l.party, l.summary, (r.demand_id is not null) as checked
      from crm_bulk_listings l left join crm_demand_match_runs r on r.demand_id = l.id
@@ -247,7 +253,6 @@ export async function checkOpenWants(scope: "unchecked" | "all", limit = 200, bu
      order by r.checked_at nulls first, l.created_at desc
      limit $2`, [scope, limit]);
   const started = Date.now();
-  const result: BatchCheck = { checked: 0, left: 0, new_stock: [], errors: [] };
   for (const [index, want] of due.entries()) {
     if (Date.now() - started > budgetMs) { result.left = due.length - index; break; }
     try {

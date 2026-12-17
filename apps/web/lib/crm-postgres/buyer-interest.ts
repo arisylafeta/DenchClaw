@@ -55,6 +55,8 @@ export type BuyerInterest = {
   price_max: number | null;
   source_refs: string[];
   expires_on: string | null;
+  /** The day the request closed, when this line is "asked before" history. */
+  closed_on: string | null;
   demand_id: string | null;
   offer_id: string | null;
   offer_listing_id: string | null;
@@ -78,7 +80,7 @@ const SELECT = `select interest.id, interest.company_id, interest.person_id, int
   interest.first_seen::text, interest.last_seen::text, interest.quantity::float8 as quantity, interest.quantity_unit,
   interest.quantity_basis, interest.price::float8 as price, interest.price_currency, interest.price_unit, interest.price_basis,
   interest.price_max::float8 as price_max,
-  interest.source_refs, interest.expires_on::text, interest.demand_id, interest.offer_id, offer.bulk_listing_id as offer_listing_id,
+  interest.source_refs, interest.expires_on::text, interest.closed_on::text, interest.demand_id, interest.offer_id, offer.bulk_listing_id as offer_listing_id,
   interest.saved_search_id, interest.decline_reason, interest.created_at::text, interest.updated_at::text
   from buyer_interest interest left join crm_bulk_offers offer on offer.id = interest.offer_id`;
 
@@ -110,7 +112,7 @@ function sourceFor(row: BuyerInterest): { label: string; href: string | null } |
 function toLine(row: BuyerInterest, today: string): BuyerInterestLine {
   return {
     ...row,
-    kind_label: KIND_LABEL[row.kind] ?? row.kind,
+    kind_label: row.closed_on ? "Asked before" : row.kind === "inferred" ? "Researched" : (KIND_LABEL[row.kind] ?? row.kind),
     label: interestLabel(row),
     expired: row.expires_on !== null && row.expires_on <= today,
     source: row.ownership === "synced" ? sourceFor(row) : null,

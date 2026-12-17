@@ -5,8 +5,9 @@ import "server-only";
 // Read only, except the Not a fit verdicts the route records.
 import { queryPg } from "../postgres";
 import { buildProductKey, keyLine, type FieldFact, type ProductKey } from "../match/product-key";
+import { compareFit, FRESHNESS, STANDING_FRESH_DAYS, type FitKeys } from "../match/ranking";
 import { rankBuyers, shortDate, supplyFactsFromKey, type BuyerLine, type RankedBuyerRow, type ResearchBuyerRow, type RuledOutRow } from "../match/rules";
-import { countryFromText, requirementFor, scoreCandidate, vocabulary, type Candidate, type Check } from "../demand-match";
+import { countryFromText, exactnessOf, requirementFor, scoreCandidate, vocabulary, type Candidate, type Check } from "../demand-match";
 import { priceLabel } from "../bulk-demand";
 import { matchVerdicts, verdictKey, type FeedRow } from "./demand-match-supply";
 import { listDemand } from "./bulk-demand";
@@ -17,7 +18,12 @@ import type { MatchesResult, MatchRow } from "../matches-types";
 type CompanyRow = {
   id: string; name: string; stage: string | null; tier: string | null; basis: string | null;
   profile: Record<string, unknown>; dossier: Record<string, unknown> | null; last_touch: string | null;
+  key_account: boolean; d_tier: string | null; fills: number;
 };
+
+/** Fills history: deals a company has paid with us. The same count company_summary_v shows. */
+const FILLS_SQL = `(select count(*)::int from crm_bulk_offers o where o.company_id = c.id and o.role = 'counterparty'
+                     and o.stage in ('paid', 'complete'))`;
 
 /**
  * `MATCH_BUYER_LINES=off` restores the ranking exactly as it was before buyer interest lines. On by default.
@@ -32,13 +38,14 @@ type LineRow = {
   first_seen: string; last_seen: string; expires_on: string | null; quantity: number | null;
   quantity_unit: string | null; price: number | null; price_currency: string | null; price_unit: string | null;
   price_basis: string | null; price_max: number | null; decline_reason: string | null;
+  closed_on: string | null; source_refs: string[] | null;
 };
 
 /** Every current line for some companies, read by company_id (index `buyer_interest_company_idx`). */
 export const BUYER_LINES_SQL = `select company_id, kind, product_key, make, model, format, chemistry, kwh_min::float8 as kwh_min,
             kwh_max::float8 as kwh_max, first_seen::text, last_seen::text, expires_on::text, quantity::float8 as quantity,
             quantity_unit, price::float8 as price, price_currency, price_unit, price_basis,
-            price_max::float8 as price_max, decline_reason
+            price_max::float8 as price_max, decline_reason, closed_on::text, source_refs
      from buyer_interest
      where company_id = any($1::text[]) and (expires_on is null or expires_on >= $2::date)`;
 
@@ -54,10 +61,19 @@ export async function loadBuyerLines(companyIds: string[], asOf: string): Promis
       lastSeen: row.last_seen, expiresOn: row.expires_on, quantity: row.quantity, quantityUnit: row.quantity_unit,
       price: row.price, priceCurrency: row.price_currency, priceUnit: row.price_unit,
       priceBasis: row.price_basis, priceMax: row.price_max, declineReason: row.decline_reason,
+      closedOn: row.closed_on, sourceRefs: row.source_refs,
     });
     lines.set(row.company_id, list);
   }
   return lines;
+}
+
+/** Key account, D tier and fills history for some companies (ranking.ts third key). */
+async function loadStanding(companyIds: string[]): Promise<Map<string, { keyAccount: boolean; dTier: string | null; fills: number }>> {
+  if (!companyIds.length) { return new Map(); }
+  const rows = await queryPg<{ id: string; key_account: boolean; d_tier: string | null; fills: number }>(
+    `select c.id, c.key_account, c.outreach_tier as d_tier, ${FILLS_SQL} as fills from crm_companies c where c.id = any($1::text[])`, [companyIds]);
+  return new Map(rows.map((row) => [row.id, { keyAccount: row.key_account, dTier: row.d_tier, fills: row.fills }]));
 }
 
 /** The buyer pool: the buy box, or (with lines on) a current line of any kind but a decline. */
@@ -67,7 +83,8 @@ export function buyerPoolSql(withLines: boolean): string {
                      and (i.expires_on is null or i.expires_on >= $2::date))`
     : "";
   return `select c.id, c.name, c.buyer_stage as stage, c.buyer_tier as tier, c.buyer_profile_basis as basis,
-              c.buyer_profile as profile, c.buyer_profile -> 'dossier' as dossier
+              c.buyer_profile as profile, c.buyer_profile -> 'dossier' as dossier,
+              c.key_account, c.outreach_tier as d_tier, ${FILLS_SQL} as fills
        from crm_companies c
        where (c.buyer_profile <> '{}'::jsonb${lineTest}) and c.buyer_exclusion_reason is null
          and coalesce(c.relationship_stage, '') <> 'Excluded'
@@ -226,7 +243,10 @@ export async function supplyMatchesV2(listingId: string): Promise<MatchesResult 
   );
   const touch = new Map(touches.map((row) => [row.company_id, row.last]));
 
-  const rows: MatchRow[] = [];
+  // One list, ordered by the ranking rule (match/ranking.ts): live asks and buyer companies meet on exactness, freshness
+  // and the buyer, so a part-number ask never sits below a make-only one.
+  const entries: { row: MatchRow; keys: FitKeys }[] = [];
+  const demandStanding = await loadStanding(demand.map((row) => row.company_id).filter((id): id is string => !!id));
   const liveDemandCompanies = new Set<string>();
   const liveDemandNames = new Set<string>();
   for (const row of demand) {
@@ -253,13 +273,20 @@ export async function supplyMatchesV2(listingId: string): Promise<MatchesResult 
     }
     liveDemandNames.add(row.buyer.trim().toLowerCase());
     const gap = gapOf(match.checks);
-    rows.push({
+    // A standing want is fresh for 3 months after the buyer's last word; an estimated buy box is our research, not their ask.
+    const researched = row.basis === "estimated";
+    const confirmedDays = row.confirmed_on ? (Date.parse(`${asOf}T00:00:00Z`) - Date.parse(`${day(row.confirmed_on)}T00:00:00Z`)) / 864e5 : Infinity;
+    const freshness = researched ? FRESHNESS.researched
+      : row.kind === "standing" ? (confirmedDays <= STANDING_FRESH_DAYS ? FRESHNESS.standingConfirmed : FRESHNESS.standingOlder)
+      : FRESHNESS.open;
+    const keys: FitKeys = { productTier: exactnessOf(requirement, match), freshness, ...(demandStanding.get(row.company_id ?? "") ?? {}) };
+    entries.push({ keys, row: {
       key: verdictKey.demand(row.id),
       rank: 0,
       name: row.buyer,
       detail: [row.quantity, row.location, row.needed_by ? `by ${day(row.needed_by)}` : null].filter(Boolean).join(" · ") || null,
-      tags: ["live ask"],
-      reason: `Wants ${row.product_family || row.wants || "this product"}`,
+      tags: [researched ? "researched" : row.kind === "standing" ? "standing" : "live ask"],
+      reason: `${researched ? "Researched, not stated by the buyer: wants" : "Wants"} ${row.product_family || row.wants || "this product"}`,
       checks: gap ? [gap] : [],
       price: demandPrice(row),
       offer: offers.find(row.company_id, row.person_id, row.buyer),
@@ -267,7 +294,7 @@ export async function supplyMatchesV2(listingId: string): Promise<MatchesResult 
       personId: row.person_id,
       contact: row.email ?? row.contact ?? null,
       stockId: null,
-    });
+    } });
   }
 
   const companyVerdicts = new Map<string, "shortlist" | "not_a_fit">();
@@ -282,6 +309,7 @@ export async function supplyMatchesV2(listingId: string): Promise<MatchesResult 
     .map((company) => ({
       id: company.id, name: company.name, profile: company.profile ?? {},
       stage: company.stage, tier: company.tier, basis: company.basis,
+      standing: { keyAccount: company.key_account, dTier: company.d_tier, fills: company.fills },
       // Production last contact is the current max mail touch for the company.
       lastTouch: company.last_touch ?? touch.get(company.id) ?? null,
       // The dossier's frontmatter is the copy the rules read; there is no as-of filter on live data.
@@ -310,9 +338,10 @@ export async function supplyMatchesV2(listingId: string): Promise<MatchesResult 
 
   // A company with no product overlap at all is not a match; the tab shows the ones the key actually reached.
   for (const buyer of ranked.ranked.filter((row) => row.productTier > 0)) {
-    rows.push(buyerRow(buyer, contactOf.get(buyer.companyId) ?? null, touch.get(buyer.companyId) ?? null, offers));
+    entries.push({ keys: buyer, row: buyerRow(buyer, contactOf.get(buyer.companyId) ?? null, touch.get(buyer.companyId) ?? null, offers) });
   }
-  const listed = rows.map((row, index) => ({ ...row, rank: index + 1 }));
+  // Stable sort: equal keys keep the order they came in (live asks first, then buyers by their own ranking).
+  const listed = entries.toSorted((a, b) => compareFit(a.keys, b.keys)).map((entry, index) => ({ ...entry.row, rank: index + 1 }));
   const researchContacts = await queryPg<{ company_id: string; person_id: string; email: string | null }>(
     `select distinct on (p.company_id) p.company_id, p.id as person_id, p.email
      from crm_people p join crm_companies c on c.id = p.company_id
@@ -345,13 +374,18 @@ export async function supplyMatchesV2(listingId: string): Promise<MatchesResult 
   };
 }
 
+/** What kind of want put a buyer on the list, when it is not a plain live ask. */
+const freshnessTags = (freshness: number | undefined): MatchRow["tags"] =>
+  freshness === FRESHNESS.askedBefore ? ["asked before"] : freshness === FRESHNESS.researched ? ["researched"]
+  : freshness === FRESHNESS.standingConfirmed || freshness === FRESHNESS.standingOlder ? ["standing"] : [];
+
 function buyerRow(buyer: RankedBuyerRow, contact: { person_id: string; email: string | null } | null, lastTouch: string | null, offers: Awaited<ReturnType<typeof offersForListing>>): MatchRow {
   return {
     key: verdictKey.company(buyer.companyId),
     rank: 0,
     name: buyer.name,
     detail: lastTouch ? `Last contact ${day(lastTouch)}` : "No contact yet",
-    tags: buyer.isLead ? ["lead"] : [],
+    tags: [...freshnessTags(buyer.freshness), ...(buyer.isLead ? ["lead" as const] : [])],
     reason: buyer.fits,
     checks: buyer.checks,
     price: buyer.priceBand,

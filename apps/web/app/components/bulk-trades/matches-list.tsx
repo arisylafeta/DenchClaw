@@ -15,6 +15,9 @@ const QUICK_REASONS = ["Price", "Wrong format", "Wrong chemistry", "Already sour
 
 const TAG_TONE: Record<MatchTag, ChipTone> = {
   "live ask": "accent",
+  standing: "accent",
+  "asked before": "neutral",
+  researched: "neutral",
   "our listing": "neutral",
   marketplace: "neutral",
   "unlisted stock": "neutral",

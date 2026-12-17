@@ -9,6 +9,7 @@
 // missing, because a disputed figure must not decide who is ruled out.
 import type { KeyFormat, ProductKey, ProductLine } from "./product-key";
 import { activityFit, RESEARCH_POLICY } from "./research-policy";
+import { compareFit, freshnessOf, isGenericLine, type BuyerStanding } from "./ranking";
 import { broaderKeysFor, CELL_FORMATS, CYLINDRICAL_SIZES, normalCellFormat, productKeyLevel, type CellFormat, type ProductFacts } from "./product-key-for";
 
 export type SupplyFacts = {
@@ -62,6 +63,8 @@ export type BuyerFacts = {
    * lines only add evidence, they never rule anyone out or lower a tier.
    */
   lines?: BuyerLine[] | null;
+  /** Key account, D tier and fills history: the third ranking key (ranking.ts). */
+  standing?: BuyerStanding | null;
 };
 
 /** One `buyer_interest` line as the rules read it. Facts and dates only; expiry is checked against the ranking date. */
@@ -77,6 +80,10 @@ export type BuyerLine = {
   firstSeen: string;
   lastSeen: string;
   expiresOn?: string | null;
+  /** The day the request closed, for an ask or purchase that is history ("asked before"); null on a live line. */
+  closedOn?: string | null;
+  /** Where the want came from (`crm:<demand id>`, an offer, a saved search), so a match can show its source. */
+  sourceRefs?: string[] | null;
   quantity?: number | null;
   quantityUnit?: string | null;
   price?: number | null;
@@ -93,9 +100,12 @@ export type RankedBuyer = {
   companyId: string;
   name: string;
   productTier: number;
-  /** Kind rank and recency of the best specific, non-inferred line; 0 when none. Tie-breaks after the price keys. */
-  lineKind?: number;
+  /** Freshness class (ranking.ts) and recency of the best specific, non-inferred line; 0 when none. Second ranking key. */
+  freshness?: number;
   lineRecency?: number;
+  keyAccount?: boolean;
+  dTier?: string | null;
+  fills?: number;
   priceFit: number;
   priceBasis: number;
   priceMargin: number;
@@ -791,10 +801,6 @@ export const isLead = (buyer: BuyerFacts) => buyer.basis !== "stated" && (!buyer
 
 // --- Interest lines as evidence ----------------------------------------------------------------------------------
 
-/** Best line kind first. Used as the first tie-break after the product tier. */
-export const LINE_KIND_RANK: Record<string, number> = {
-  bought: 6, ask: 5, standing: 4, saved_search: 3, interest: 2, inferred: 1,
-};
 const LINE_KIND_LABEL: Record<string, string> = {
   bought: "Bought", ask: "Ask", standing: "Standing want", saved_search: "Saved search", interest: "Interest",
   inferred: "Inferred", declined: "Declined",
@@ -803,11 +809,11 @@ const LINE_KWH_TOLERANCE = 0.15;
 /** `model:kia-ev3` (no kWh suffix) covers every pack size of the model, so the line's own kWh range still has to fit. */
 const isModelWideKey = (key: string) => key.startsWith("model:") && !/kwh$/.test(key);
 
-export type FitLine = { line: BuyerLine; tier: number; kindRank: number; recency: number };
+export type FitLine = { line: BuyerLine; tier: number; freshness: number; recency: number };
 export type LineEvidence = {
   /** Tier the best fitting line gives; 0 when none lifts. The product tier is the better of this and today's. */
   tier: number;
-  kindRank: number;
+  freshness: number;
   recency: number;
   best: FitLine | null;
   /** Up to two more fitting lines worth naming. */
@@ -815,7 +821,7 @@ export type LineEvidence = {
   /** A declined line on one of the lot's specific keys. */
   declined: BuyerLine | null;
 };
-const NO_EVIDENCE: LineEvidence = { tier: 0, kindRank: 0, recency: 0, best: null, also: [], declined: null };
+const NO_EVIDENCE: LineEvidence = { tier: 0, freshness: 0, recency: 0, best: null, also: [], declined: null };
 
 /** The lot line as the facts the product key is built from; the same builder buyer lines were keyed with. */
 function supplyProductFacts(supply: SupplyFacts): ProductFacts {
@@ -912,6 +918,8 @@ export function lineEvidence(supply: SupplyFacts, buyer: BuyerFacts, asOf: strin
   let declined: BuyerLine | null = null;
   for (const line of lines) {
     if (!lineLive(line, asOf) || !chain.has(line.productKey)) { continue; }
+    // A line naming no make, model, part number or chemistry is a marketplace alert, never a person's list.
+    if (isGenericLine(line)) { continue; }
     const level = productKeyLevel(line.productKey);
     if (line.kind === "declined") {
       if (level !== "broad" && (!declined || day10(line.lastSeen) > day10(declined.lastSeen))) { declined = line; }
@@ -919,11 +927,13 @@ export function lineEvidence(supply: SupplyFacts, buyer: BuyerFacts, asOf: strin
     }
     if ((level === "broad" || isModelWideKey(line.productKey)) && !lineKwhFits(line, supply)) { continue; }
     if (level === "broad" && line.kind === "inferred") { continue; }
+    // Asked before names an exact product only; a broad line marked closed is out of date data and is not read.
+    if (line.closedOn && level === "broad") { continue; }
     const tier = level === "part" ? 4 : level === "broad" ? (plainBroad.has(line.productKey) ? 1 : 2) : 3;
-    fits.push({ line, tier, kindRank: LINE_KIND_RANK[line.kind] ?? 0, recency: dateNumber(line.lastSeen) });
+    fits.push({ line, tier, freshness: freshnessOf(line, asOf), recency: dateNumber(line.lastSeen) });
   }
   if (!fits.length && !declined) { return NO_EVIDENCE; }
-  fits.sort((a, b) => b.tier - a.tier || b.kindRank - a.kindRank || b.recency - a.recency);
+  fits.sort((a, b) => b.tier - a.tier || b.freshness - a.freshness || b.recency - a.recency);
   const best = fits[0] ?? null;
   // A plain broad line (chemistry and format only) says what today's buy box already says, so it can lift an empty
   // tier but does not break ties; only a line that names a make, model, part, pack or cell does. An inferred line
@@ -931,7 +941,7 @@ export function lineEvidence(supply: SupplyFacts, buyer: BuyerFacts, asOf: strin
   const breaker = fits.find((fit) => fit.tier >= 2 && fit.line.kind !== "inferred") ?? null;
   return {
     tier: best?.tier ?? 0,
-    kindRank: breaker?.kindRank ?? 0,
+    freshness: breaker?.freshness ?? 0,
     recency: breaker?.recency ?? 0,
     best,
     also: fits.slice(1).filter((fit) => fit.tier >= 2).slice(0, 2),
@@ -960,8 +970,31 @@ export function buyBoxOverride(supply: SupplyFacts, buyer: BuyerFacts, asOf: str
   return found ? { rule, line: found } : null;
 }
 
+/**
+ * A live decline on this lot's own product blocks the same offer again: the part number, or the most specific pack,
+ * model or cell key the lot has. A decline on a broader key (a whole model, a make) is a note on the row, not a block,
+ * because the buyer may take another size.
+ */
+export function declineBlock(supply: SupplyFacts, buyer: BuyerFacts, asOf: string): RuleOut | null {
+  if (!buyer.lines?.length) { return null; }
+  const specific = broaderKeysFor(supplyProductFacts(supply)).filter((key) => productKeyLevel(key) !== "broad");
+  const own = new Set([...specific.filter((key) => productKeyLevel(key) === "part"), specific.find((key) => productKeyLevel(key) !== "part")]
+    .filter((key): key is string => !!key));
+  let found: BuyerLine | null = null;
+  for (const line of buyer.lines) {
+    if (line.kind !== "declined" || !lineLive(line, asOf) || !own.has(line.productKey)) { continue; }
+    if (!found || dateNumber(line.lastSeen) > dateNumber(found.lastSeen)) { found = line; }
+  }
+  if (!found) { return null; }
+  const reason = found.declineReason?.trim();
+  return { code: "declined", detail: "declined this product before", text: reason || "Declined this product before", seen: found.lastSeen,
+    src: found.sourceRefs?.[0] };
+}
+
 /** Rule-out with line overrides applied: the buy box lists are skipped when a line overrides them. */
 export function ruleOutWithLines(supply: SupplyFacts, buyer: BuyerFacts, asOf: string): RuleOut | null {
+  const blocked = declineBlock(supply, buyer, asOf);
+  if (blocked) { return blocked; }
   return buyBoxOverride(supply, buyer, asOf) ? ruleOut(supply, buyer, true, asOf) : ruleOut(supply, buyer, false, asOf);
 }
 
@@ -1008,9 +1041,12 @@ function linePrice(line: BuyerLine): string[] {
 
 /** One line as one phrase: what, when, and the quantity and price when the line has them. */
 export function lineText(line: BuyerLine, asOf: string): string {
-  const label = LINE_KIND_LABEL[line.kind] ?? line.kind;
+  // An ask that has closed is history ("Asked before"); a researched want is never worded as the buyer's own ask.
+  const label = line.closedOn ? (line.kind === "bought" ? "Bought before" : "Asked before")
+    : line.kind === "inferred" ? "Researched, not stated by the buyer" : (LINE_KIND_LABEL[line.kind] ?? line.kind);
   const product = lineProduct(line);
-  const when = line.kind === "saved_search" ? `active since ${shortDate(line.firstSeen, asOf)}` : shortDate(line.lastSeen, asOf);
+  const when = line.closedOn ? `closed ${shortDate(line.closedOn, asOf)}`
+    : line.kind === "saved_search" ? `active since ${shortDate(line.firstSeen, asOf)}` : shortDate(line.lastSeen, asOf);
   const quantity = line.quantity != null && line.quantityUnit ? `${line.quantity} ${line.quantityUnit}` : null;
   return [`${label}: ${product}`, when, quantity, ...linePrice(line)].filter(Boolean).join(", ");
 }
@@ -1046,6 +1082,11 @@ const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
  * The A1 ranking: rule out, then order by product tier, price fit, price basis, margin, stage and last contact.
  * Identical to `rank_a1` in scripts/rebattery/match_replay/rules.py, which the replay gate checks.
  */
+/** The buyer keys a ranked row carries (ranking.ts). */
+const standingOf = (buyer: BuyerFacts) => ({
+  keyAccount: !!buyer.standing?.keyAccount, dTier: buyer.standing?.dTier ?? null, fills: buyer.standing?.fills ?? 0,
+});
+
 export function rankA1(supply: SupplyFacts, buyers: BuyerFacts[], asOf: string, top = 30, bodyFallback = true): RankedBuyer[] {
   const ranked: RankedBuyer[] = [];
   for (const buyer of buyers) {
@@ -1057,20 +1098,13 @@ export function rankA1(supply: SupplyFacts, buyers: BuyerFacts[], asOf: string, 
     ranked.push({
       companyId: buyer.id, name: buyer.name,
       productTier: Math.max(productTier(supply, buyer, asOf, bodyFallback), evidence.tier),
-      lineKind: evidence.kindRank, lineRecency: evidence.recency,
+      freshness: evidence.freshness, lineRecency: evidence.recency, ...standingOf(buyer),
       priceFit: price[0], priceBasis: price[1], priceMargin: price[2], sizeGap: sizeFit(supply, buyer)?.gap ?? 0,
       chemDiffers: !!researchChemDiffers(supply, buyer, asOf),
       stage: buyer.stage, basis: buyer.basis, lastTouch: lastTouch(buyer, asOf), isLead: isLead(buyer),
     });
   }
-  ranked.sort((a, b) => b.productTier - a.productTier
-    || Number(!!a.chemDiffers) - Number(!!b.chemDiffers)
-    || b.priceFit - a.priceFit
-    || b.priceBasis - a.priceBasis
-    || b.priceMargin - a.priceMargin
-    || (a.sizeGap ?? 0) - (b.sizeGap ?? 0)
-    || (b.lineKind ?? 0) - (a.lineKind ?? 0)
-    || (b.lineRecency ?? 0) - (a.lineRecency ?? 0)
+  ranked.sort((a, b) => compareFit(a, b)
     || (STAGE_RANK[b.stage ?? ""] ?? 0) - (STAGE_RANK[a.stage ?? ""] ?? 0)
     || lastTouchKey(a.lastTouch) - lastTouchKey(b.lastTouch)
     || compareText(a.companyId, b.companyId));
@@ -1325,18 +1359,12 @@ export function rankBuyers(supplies: SupplyFacts[], buyers: BuyerFacts[], option
       const candidate: RankedBuyer = {
         companyId: buyer.id, name: buyer.name,
         productTier: Math.max(productTier(supply, buyer, asOf), evidence.tier),
-        lineKind: evidence.kindRank, lineRecency: evidence.recency,
+        freshness: evidence.freshness, lineRecency: evidence.recency, ...standingOf(buyer),
         priceFit: price[0], priceBasis: price[1], priceMargin: price[2], sizeGap: sizeFit(supply, buyer)?.gap ?? 0,
         chemDiffers: !!researchChemDiffers(supply, buyer, asOf),
         stage: buyer.stage, basis: buyer.basis, lastTouch: lastTouch(buyer, asOf), isLead: isLead(buyer),
       };
-      if (!best || (candidate.productTier - best.row.productTier
-        || Number(!!best.row.chemDiffers) - Number(!!candidate.chemDiffers)
-        || candidate.priceFit - best.row.priceFit
-        || candidate.priceMargin - best.row.priceMargin
-        || (best.row.sizeGap ?? 0) - (candidate.sizeGap ?? 0)
-        || (candidate.lineKind ?? 0) - (best.row.lineKind ?? 0)
-        || (candidate.lineRecency ?? 0) - (best.row.lineRecency ?? 0)) > 0) {
+      if (!best || compareFit(best.row, candidate) > 0) {
         best = { row: candidate, line: index };
       }
     }
@@ -1385,14 +1413,7 @@ export function rankBuyers(supplies: SupplyFacts[], buyers: BuyerFacts[], option
 
   const ordered = [...rows.values()].toSorted((a, b) =>
     Number(b.userVerdict === "shortlist") - Number(a.userVerdict === "shortlist")
-    || b.productTier - a.productTier
-    || Number(!!a.chemDiffers) - Number(!!b.chemDiffers)
-    || b.priceFit - a.priceFit
-    || b.priceBasis - a.priceBasis
-    || b.priceMargin - a.priceMargin
-    || (a.sizeGap ?? 0) - (b.sizeGap ?? 0)
-    || (b.lineKind ?? 0) - (a.lineKind ?? 0)
-    || (b.lineRecency ?? 0) - (a.lineRecency ?? 0)
+    || compareFit(a, b)
     || (STAGE_RANK[b.stage ?? ""] ?? 0) - (STAGE_RANK[a.stage ?? ""] ?? 0)
     || lastTouchKey(a.lastTouch) - lastTouchKey(b.lastTouch)
     || compareText(a.companyId, b.companyId));

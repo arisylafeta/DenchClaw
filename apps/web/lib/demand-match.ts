@@ -2,6 +2,7 @@
 // row, so the Suitable supply tab can answer "do we have it, at a price that leaves a deal?" at a glance.
 // Pure and deterministic: no model calls. The inbox check's AI matches for trades and supply feed in as evidence.
 import type { Demand } from "./bulk-demand";
+import { EXACTNESS, priceGapLabel } from "./match/ranking";
 
 export type SourceKind = "marketplace" | "trade" | "supply";
 export type Format = "Packs" | "Modules" | "Cells" | "Systems";
@@ -634,11 +635,14 @@ export function scoreCandidate(req: Requirement, candidate: Candidate): Match | 
   const buyerEurPerUnit = req.buyerEurPerUnit ?? (req.buyerEurPerKwh != null && c.kwh ? req.buyerEurPerKwh * c.kwh : null);
   const marginPct = buyerEurPerUnit != null && sellerEurPerUnit != null && buyerEurPerUnit > 0
     ? (buyerEurPerUnit - sellerEurPerUnit) / buyerEurPerUnit : null;
+  // The gap per unit in euro, said beside the percentage; a gap labels the row, it never hides it.
+  const spreadGap = priceGapLabel(sellerEurPerUnit, buyerEurPerUnit, "ceiling");
   const coverUnits = c.units == null ? null : Math.min(c.units, req.unitsNeeded ?? c.units);
   const spreadEur = marginPct != null && coverUnits != null ? (buyerEurPerUnit! - sellerEurPerUnit!) * coverUnits : null;
   if (marginPct != null) {
     checks.push({ key: "price", label: "Price", state: marginPct >= 0.1 ? "pass" : marginPct >= 0 ? "partial" : "fail",
-      detail: marginPct >= 0 ? `${Math.round(marginPct * 100)}% under the buyer's max` : `${Math.round(-marginPct * 100)}% over the buyer's max` });
+      detail: `${marginPct >= 0 ? `${Math.round(marginPct * 100)}% under` : `${Math.round(-marginPct * 100)}% over`} the buyer's max${
+        spreadGap ? ` (${spreadGap})` : ""}` });
   } else {
     checks.push({ key: "price", label: "Price", state: "unknown",
       detail: sellerEurPerUnit == null ? "No seller price" : "Buyer has not given a price" });
@@ -675,6 +679,26 @@ export function scoreCandidate(req: Requirement, candidate: Candidate): Match | 
     economics: { sellerEurPerKwh, sellerEurPerUnit, buyerEurPerKwh: req.buyerEurPerKwh, buyerEurPerUnit, marginPct, spreadEur, cheapestRank: null, peers: 0 },
     group: c.source === "trade" || c.source === "supply" ? `${c.source}:${c.key}` : groupKey,
   };
+}
+
+/**
+ * How exactly a unit meets the ask, on the ranking scale (match/ranking.ts EXACTNESS): 4 when it carries a part code
+ * the ask names, 3 when it is the model or cell model asked for, 2 when only the make (or maker) agrees, else 1.
+ */
+export function exactnessOf(req: Requirement, match: Match): number {
+  const text = candidateText(match.candidate);
+  if (req.partCodes.some((code) => text.includes(code))) return EXACTNESS.part;
+  const product = match.checks.find((check) => check.key === "product");
+  const models = cellCodes(text).models;
+  if ((req.products.length && product?.state === "pass") || req.cellModels.some((m) => models.includes(m))) return EXACTNESS.model;
+  if (req.makeWords.length || req.cellMakers.length || req.cellTokens.length) return EXACTNESS.make;
+  return EXACTNESS.chemistry;
+}
+
+/** An ask that names no make, model, part code or chemistry reaches marketplace alerts only, never a person's list. */
+export function isGenericAsk(req: Requirement): boolean {
+  return !req.products.length && !req.makeWords.length && !req.cellTokens.length && !req.cellMakers.length
+    && !req.cellModels.length && !req.partCodes.length && !req.chemistries.length;
 }
 
 const groupLabel = (m: Match) => {
