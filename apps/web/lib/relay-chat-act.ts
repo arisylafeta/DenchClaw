@@ -326,7 +326,7 @@ export async function chatAct(tool: string, raw: unknown): Promise<unknown> {
     }
     case "relay_skip": return skip(owner, need("draft_id"));
     case "relay_done": return done(owner, need("item_id"));
-    case "relay_want_close": return closeWant(need("ref"), need("outcome"), str("reason"), args.short === true, dryRun);
+    case "relay_want_close": return closeWant(need("ref"), need("outcome"), str("reason"), args.short === true || args.short === "true", dryRun);
     case "relay_snooze": return snooze(owner, need("item_id"), need("until"));
     case "relay_from": {
       // "send this one from supply@": the draft (draft_id, or the email's reply) moves to that sender.

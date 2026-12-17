@@ -63,7 +63,7 @@ def kwh_per_unit(request):
     if low and high:
         return round((low + high) / 2, 1)
     if low or high:
-        return low or high  # a one-sided search: "at least 300 kWh" is 300 each
+        return low or high  # a one-sided search: "at least 400 kWh" is 300 each
     for text in (request.get("wants"), request.get("details"), filters.get("q")):
         match = KWH.search(text or "")
         if match and match.group(2).lower() == "k":

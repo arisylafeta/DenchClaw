@@ -61,6 +61,10 @@ SENDS = {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True}
 _DRY = {"type": "boolean", "description": "True to try it: says what would happen and changes nothing."}
 _ITEM = {"type": "string", "description": "The email's item_id, from relay_inbox or relay_person."}
 
+# The not filled reasons, as relay-wants-core.ts NOT_FILLED_REASONS and the SQL check hold them (a test checks they agree).
+NOT_FILLED_REASONS = ("no_supply", "price_gap", "bought_elsewhere", "lost_to_our_buyer", "spec_changed", "no_reply",
+                      "no_longer_needed", "stopped_buying")
+
 ACT_TOOLS: list[dict[str, Any]] = [
     {"name": "relay_approve", "description": "Alex said \"ok\" to an email: approves the reply and the emails that go with it, exactly as they are now. "
      "Refused (with the reason) when a draft still has a gap, has no recipient, or is marked wrong; pass anyway (his reason) only when he says "
@@ -96,9 +100,9 @@ ACT_TOOLS: list[dict[str, Any]] = [
      "inputSchema": _schema({"draft_id": _S}, ["draft_id"]), "annotations": CHANGE},
     {"name": "relay_done", "description": "Marks an email done in Relay (Alex dealt with it, or it needs nothing).", "inputSchema": _schema({"item_id": _ITEM}, ["item_id"]), "annotations": CHANGE},
     {"name": "relay_want_close", "description": "Closes a buyer want (W-7f3a) with its outcome, when Alex says so: filled (short true if the buyer "
-     "stopped before the full quantity), or not_filled with a reason: no_supply, price_gap, bought_elsewhere, lost_to_our_buyer, spec_changed, "
-     "no_reply, no_longer_needed, stopped_buying. A repeat line never closes as filled, and closes as not filled only with stopped_buying. "
-     "Run it with dry_run first and show Alex the change. Sends nothing.",
+     "stopped before the full quantity), or not_filled with a reason: " + ", ".join(NOT_FILLED_REASONS) + ". Standing demand (a repeat "
+     "line, or a standing ask not yet confirmed as Repeat: relay_wants shows which) never closes as filled, and closes as not filled only with "
+     "stopped_buying. Run it with dry_run first and show Alex the change. Sends nothing.",
      "inputSchema": _schema({"ref": {**_S, "description": "The want's code, like W-7f3a."}, "outcome": {**_S, "description": "filled or not_filled."},
                              "reason": {**_S, "description": "For not_filled: one of the reasons above."}, "short": {"type": "boolean"},
                              "dry_run": _DRY}, ["ref", "outcome"]), "annotations": CHANGE},
@@ -143,7 +147,7 @@ TOOLS: list[dict[str, Any]] = [
      "their emails in Relay (open first) and Alex's threads with them. Read only.",
      "inputSchema": _schema({"who": _S, "about": {**_S, "description": "Words it is about: a pack, a tag, a deal."}}, ["who"]), "annotations": READ},
     {"name": "relay_wants", "description": "Open buyer wants from the CRM's Demand page, longest waiting on us first: each with its code (W-7f3a), "
-     "size (bulk, small or unknown), whether it is a repeat line, buyer, what they want, quantity, budget, stage, how long it has waited and the matches saved for it. Use it for "
+     "size (bulk, small or unknown), whether it is standing demand (repeat, or standing not yet confirmed), buyer, what they want, quantity, budget, stage, how long it has waited and the matches saved for it. Use it for "
      "'new buyer requests' in the morning list. Read only.",
      "inputSchema": _schema({"lane": {**_S, "description": "one_off, bulk or all (default all). Older split; prefer size."},
                              "size": {**_S, "description": "bulk (400 kWh or EUR 20k and up), small, unknown or all (default all)."},
