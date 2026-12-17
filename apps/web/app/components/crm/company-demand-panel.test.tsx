@@ -90,7 +90,7 @@ describe("company demand panel", () => {
     expect(screen.getByText(/asked 2 Mar 2019/)).toBeTruthy();
   });
 
-  it("labels researched lines, and says No source only when there is no link and no words", async () => {
+  it("labels researched lines, and says No link or quote only when there is no link and no words", async () => {
     serve([
       line({ id: "a", wants: "Researched line", basis: "researched", source: "Researched: example.com", evidence_checked_on: "2020-12-10", evidence_url: "https://example.com" }),
       line({ id: "b", request_id: "r2", wants: "Stated line", basis: "stated" }),
@@ -98,6 +98,6 @@ describe("company demand panel", () => {
     ]);
     render(<Page lines={[]} />);
     expect(await screen.findByText("Researched: example.com · checked 10 Dec 2020")).toBeTruthy();
-    expect(screen.getAllByText("No source")).toHaveLength(1);
+    expect(screen.getAllByText("No link or quote")).toHaveLength(1);
   });
 });

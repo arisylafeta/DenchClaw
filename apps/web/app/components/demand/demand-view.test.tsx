@@ -141,7 +141,7 @@ describe("Demand page views", () => {
     expect(screen.getByText("Nothing filled or closed yet.")).toBeTruthy();
   });
 
-  it("says No source only for a line with neither link nor words, in muted text, and Researched with the date checked", async () => {
+  it("says No link or quote only for a line with neither link nor words, in muted text, and Researched with the date checked", async () => {
     serve({ open: [], history: [
       line({ id: "s", buyer: "Nothing", status: "not_filled", status_reason: "lapsed", source: "Stated, source not recorded" }),
       line({ id: "q", request_id: "r3", buyer: "Has words", status: "not_filled", status_reason: "lapsed", evidence_quote: "We need Leaf packs", source: "Email: a@b.test" }),
@@ -149,8 +149,8 @@ describe("Demand page views", () => {
     ] }, null);
     render(<DemandView />);
     await userEvent.click(await screen.findByRole("button", { name: /History/ }));
-    const none = await screen.findByText("No source");
-    expect(screen.getAllByText("No source")).toHaveLength(1);
+    const none = await screen.findByText("No link or quote");
+    expect(screen.getAllByText("No link or quote")).toHaveLength(1);
     expect(none.className).not.toMatch(/noSource/);
     expect(screen.getByText("Email: a@b.test")).toBeTruthy();
     expect(screen.getByText("Researched: example.com · checked 10 Dec 2020")).toBeTruthy();
