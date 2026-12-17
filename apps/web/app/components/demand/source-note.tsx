@@ -1,11 +1,11 @@
 import css from "./demand.module.css";
 import { isResearched, lacksSource, sourceText, type DemandLine } from "@/lib/demand-screen";
 
-type Source = Pick<DemandLine, "basis" | "source_label" | "channel" | "evidence_url" | "evidence_quote" | "evidence_checked_on">;
+type Source = Pick<DemandLine, "basis" | "source" | "evidence_url" | "evidence_quote" | "evidence_checked_on">;
 
 /**
- * Where a line came from, quietly: one short label, the buyer's words on hover, the evidence link when there is one.
- * Researched lines say so in words and show the date checked; a stated line with no source gets a small marker.
+ * Where a line came from, quietly: demand_v's short label, the buyer's words on hover, the evidence link when there is one.
+ * A line with neither a link nor words says "No source" in the same muted text.
  */
 export function SourceNote({ line }: { line: Source }) {
   const text = sourceText(line);
@@ -16,7 +16,7 @@ export function SourceNote({ line }: { line: Source }) {
     <span className={`${css.sub} ${css.source}`} title={line.evidence_quote ?? undefined}>
       {text && <span className={isResearched(line) ? css.researched : undefined}>{text}</span>}
       {href && <a href={href} target="_blank" rel="noreferrer" className={css.link}>Link</a>}
-      {missing && <span className={css.noSource} title="A stated line needs a link or the buyer's words">no source</span>}
+      {missing && <span title="No link and no words from the buyer">No source</span>}
     </span>
   );
 }

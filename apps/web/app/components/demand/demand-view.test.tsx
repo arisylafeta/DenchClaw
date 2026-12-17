@@ -35,12 +35,12 @@ describe("demand page labels", () => {
 
 const line = (patch: Partial<DemandLine>): DemandLine => ({
   id: "l1", ref: "W-0001", request_id: "r1", request_ref: "W-0001", line_no: 1, buyer: "Buyer One", company_id: null, persona: null, owner: "Alex",
-  email: null, source: null, location: null, wants: "Leaf 40 kWh packs", total_quantity: null, batch_rule: null, price_rule: null,
+  email: null, location: null, wants: "Leaf 40 kWh packs", total_quantity: null, batch_rule: null, price_rule: null,
   quantity: null, qty_unit: null, qty_total: null, remaining_qty: null, filled_qty: null, size: "small", standing: false, repeat: false,
   ceiling: null, volume: null, asked_on: "2026-12-01", last_confirmed_on: null, last_offered_on: null, deals_paid: 0, status: "open",
   status_reason: null, filled_short: false, closed_on: null, stage: "New", waiting_on: "them", waiting_since: null,
-  matches: { live: 0, best: null, covers: null, needed: null }, checked_at: null, basis: null, channel: null, channel_detail: null,
-  evidence_url: null, evidence_quote: null, evidence_checked_on: null, source_label: null, search: "", ...patch,
+  matches: { live: 0, best: null, covers: null, needed: null }, checked_at: null, basis: "stated", channel: null, channel_detail: null,
+  evidence_url: null, evidence_quote: null, evidence_checked_on: null, source: null, search: "", ...patch,
 });
 
 function serve(views: Partial<Record<"open" | "repeat" | "history", DemandLine[]>>, me: string | null = "Sean") {
@@ -100,16 +100,17 @@ describe("Demand page views", () => {
     expect(await screen.findByText(/100 of 150 packs left/)).toBeTruthy();
   });
 
-  it("Repeat view: amber after 3 months, to review when not yet confirmed Repeat", async () => {
+  it("Repeat view: amber after 3 months, Repeat not confirmed when no one confirmed it", async () => {
     serve({ open: [], repeat: [
       line({ id: "r", buyer: "Colvert", standing: true, repeat: true, last_confirmed_on: "2020-01-01", volume: "15 packs / month", ceiling: "€25 / kWh" }),
       line({ id: "q", request_id: "r2", buyer: "Unreviewed", standing: true, repeat: false, last_confirmed_on: null }),
-    ] });
+    ] }, null);
     render(<DemandView />);
     await userEvent.click(await screen.findByRole("button", { name: /Repeat/ }));
     expect(await screen.findByText("Colvert")).toBeTruthy();
-    expect(screen.getByText("2020-01-01").className).toMatch(/amber/);
-    expect(screen.getAllByText("To review")).toHaveLength(1);
+    expect(screen.getByText("1 Jan 2020").className).toMatch(/amber/);
+    expect(screen.getAllByText("Repeat not confirmed")).toHaveLength(1);
+    expect(screen.queryByText("To review")).toBeNull();
     expect(screen.getByText("€25 / kWh")).toBeTruthy();
   });
 
@@ -117,7 +118,7 @@ describe("Demand page views", () => {
     serve({ open: [], history: [
       line({ id: "h1", buyer: "Asked Leaf", wants: "Nissan Leaf 40kWh", status: "not_filled", status_reason: "price_gap", closed_on: "2026-10-01" }),
       line({ id: "h2", request_id: "r2", buyer: "Asked Zoe", wants: "Zoe 52 kWh", status: "filled", closed_on: "2026-11-01" }),
-    ] });
+    ] }, null);
     render(<DemandView />);
     await userEvent.click(await screen.findByRole("button", { name: /History/ }));
     expect(await screen.findByText("Price gap")).toBeTruthy();
@@ -140,25 +141,83 @@ describe("Demand page views", () => {
     expect(screen.getByText("Nothing filled or closed yet.")).toBeTruthy();
   });
 
-  it("marks a stated line with no source, and researched lines as Researched", async () => {
+  it("says No source only for a line with neither link nor words, in muted text, and Researched with the date checked", async () => {
     serve({ open: [], history: [
-      line({ id: "s", buyer: "Stated", basis: "stated", status: "not_filled", status_reason: "lapsed" }),
-      line({ id: "r", request_id: "r2", buyer: "Desk", basis: "researched", source_label: "Researched: example.com", evidence_checked_on: "2026-12-10", evidence_url: "https://example.com/x", status: "not_filled", status_reason: "lapsed" }),
-    ] });
+      line({ id: "s", buyer: "Nothing", status: "not_filled", status_reason: "lapsed", source: "Stated, source not recorded" }),
+      line({ id: "q", request_id: "r3", buyer: "Has words", status: "not_filled", status_reason: "lapsed", evidence_quote: "We need Leaf packs", source: "Email: a@b.test" }),
+      line({ id: "r", request_id: "r2", buyer: "Desk", basis: "researched", source: "Researched: example.com", evidence_checked_on: "2020-12-10", evidence_url: "https://example.com/x", status: "not_filled", status_reason: "lapsed" }),
+    ] }, null);
     render(<DemandView />);
     await userEvent.click(await screen.findByRole("button", { name: /History/ }));
-    expect(await screen.findByText("no source")).toBeTruthy();
-    expect(screen.getByText(/Researched · example.com · checked 2026-12-10/)).toBeTruthy();
+    const none = await screen.findByText("No source");
+    expect(screen.getAllByText("No source")).toHaveLength(1);
+    expect(none.className).not.toMatch(/noSource/);
+    expect(screen.getByText("Email: a@b.test")).toBeTruthy();
+    expect(screen.getByText("Researched: example.com · checked 10 Dec 2020")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Link" }).getAttribute("href")).toBe("https://example.com/x");
   });
 
+  it("has no page subtitle", async () => {
+    serve({ open: [line({ id: "a", owner: "Sean" })] });
+    render(<DemandView />);
+    await screen.findByText("Buyer One");
+    expect(screen.queryByText(/Replies are drafted in Relay/)).toBeNull();
+  });
+
+  it("tab counts and cards follow the owner, persona, size and search filters", async () => {
+    serve({
+      open: [
+        line({ id: "a", buyer: "Sean A", owner: "Sean", persona: "trader" }),
+        line({ id: "b", request_id: "r2", buyer: "Sean B", owner: "Sean", persona: "trader", size: "bulk" }),
+        line({ id: "c", request_id: "r3", buyer: "Alex C", owner: "Alex", persona: "trader" }),
+      ],
+      repeat: [line({ id: "d", request_id: "r4", buyer: "Rep S", owner: "Sean", standing: true, repeat: true }), line({ id: "e", request_id: "r5", buyer: "Rep A", owner: "Alex", standing: true, repeat: true })],
+      history: [line({ id: "f", request_id: "r6", buyer: "Old A", owner: "Alex", status: "filled" })],
+    }, "Sean");
+    render(<DemandView />);
+    await screen.findByText("Sean A");
+    const tab = (name: RegExp) => screen.getByRole("button", { name }).textContent;
+    expect(tab(/^Open/)).toBe("Open 2");
+    expect(tab(/^Repeat/)).toBe("Repeat 1");
+    expect(tab(/^History/)).toBe("History 0");
+    expect(screen.getByText("open lines").previousSibling?.textContent).toBe("2");
+    await userEvent.selectOptions(screen.getByLabelText("Size"), "bulk");
+    expect(tab(/^Open/)).toBe("Open 1");
+    expect(screen.getByText("open lines").previousSibling?.textContent).toBe("1");
+    await userEvent.selectOptions(screen.getByLabelText("Size"), "all");
+    await userEvent.selectOptions(screen.getByLabelText("Owner"), "all");
+    expect(tab(/^History/)).toBe("History 1");
+    await userEvent.type(screen.getByPlaceholderText("Code, buyer or battery"), "Rep");
+    expect(tab(/^Open/)).toBe("Open 0");
+    expect(tab(/^Repeat/)).toBe("Repeat 2");
+  });
+
+  it("keeps an email-address buyer on one line with the full value in the title", async () => {
+    serve({ open: [line({ id: "a", buyer: "eyadabuhbleh@yahoo.com", owner: "Sean" })] });
+    render(<DemandView />);
+    const name = await screen.findByText("eyadabuhbleh@yahoo.com");
+    expect(name.className).toMatch(/oneLine/);
+    expect(name.getAttribute("title")).toBe("eyadabuhbleh@yahoo.com");
+  });
+
+  it("shows the request's quantity once: lines under a header show only a different quantity", async () => {
+    serve({ open: [
+      line({ id: "a", request_id: "r1", line_no: 1, owner: "Sean", total_quantity: "100 to 200 packs", quantity: "100 to 200 packs" }),
+      line({ id: "b", request_id: "r1", line_no: 2, owner: "Sean", total_quantity: "100 to 200 packs", quantity: "40 packs", wants: "Second pack" }),
+    ] });
+    render(<DemandView />);
+    await screen.findByText("Second pack");
+    expect(screen.getAllByText("100 to 200 packs")).toHaveLength(1);
+    expect(screen.getByText("Qty 40 packs")).toBeTruthy();
+  });
+
   it("opens a closed line's saved matches without running a fresh check", async () => {
-    const fetchMock = serve({ open: [], history: [line({ id: "h1", buyer: "Closed Buyer", status: "filled" })] });
+    const fetchMock = serve({ open: [], history: [line({ id: "h1", buyer: "Closed Buyer", status: "filled" })] }, null);
     render(<DemandView />);
     await userEvent.click(await screen.findByRole("button", { name: /History/ }));
     await userEvent.click(await screen.findByText("Closed Buyer"));
     await screen.findByText("No saved matches.");
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/matches"))).toBe(true));
-    expect(fetchMock.mock.calls.some(([, init]) => (init as RequestInit | undefined)?.method === "POST")).toBe(false);
+    expect((fetchMock.mock.calls as unknown[][]).some(([, init]) => (init as RequestInit | undefined)?.method === "POST")).toBe(false);
   });
 });

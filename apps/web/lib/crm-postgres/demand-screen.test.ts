@@ -63,6 +63,28 @@ describe.skipIf(!TEST_URL)("demand screen reads on the database", () => {
     expect(await screen.companyStrip("co_missing")).toBeNull();
   });
 
+  it("reads the real source columns from demand_v, and shows archived lines in no view whatever their basis", async () => {
+    await pg.queryPg(`
+      update crm_demand_requests set basis = 'researched', evidence_url = 'https://www.example.com/page', evidence_checked_on = '2026-12-10'
+        where id = (select request_id from crm_bulk_listings where id = 'btd_ds_arch');
+      update crm_demand_requests set evidence_quote = 'We need Leaf packs'
+        where id = (select request_id from crm_bulk_listings where id = 'btd_ds_open')`);
+    const open = (await screen.listDemandLines("open")).find((l) => l.id === "btd_ds_open")!;
+    expect(open.evidence_quote).toBe("We need Leaf packs");
+    expect(open.source).toBeTypeOf("string");
+    const plain = (await screen.listDemandLines("repeat")).find((l) => l.id === "btd_ds_stand")!;
+    expect(plain.evidence_url ?? plain.evidence_quote).toBeNull();
+    for (const view of ["open", "repeat", "history"] as const) {
+      expect(ids(await screen.listDemandLines(view))).not.toContain("btd_ds_arch");
+    }
+    expect(ids(await screen.companyDemandLines("co_ds_1"))).not.toContain("btd_ds_arch");
+    // a request that turns researched archives its open lines (the database's rule); the views then drop them by status alone
+    await pg.queryPg(`update crm_demand_requests set basis = 'researched', evidence_url = 'https://www.example.com/x'
+      where id = (select request_id from crm_bulk_listings where id = 'btd_ds_open')`);
+    expect(ids(await screen.listDemandLines("open"))).not.toContain("btd_ds_open");
+    expect(ids(await screen.companyDemandLines("co_ds_1"))).not.toContain("btd_ds_open");
+  });
+
   it("does not write: no row changes after reading every view", async () => {
     const before = await pg.queryPg<{ n: string }>("select count(*)::text as n from crm_demand_match_runs");
     for (const view of ["open", "repeat", "history"] as const) await screen.listDemandLines(view);

@@ -6,7 +6,7 @@ import css from "./demand.module.css";
 import type { MatchCheck, SavedMatch, Want } from "@/lib/crm-postgres/demand-tracker";
 import { SourceNote } from "./source-note";
 import {
-  PERSONA_LABEL, SIZE_LABEL, confirmedState, filterOpen, groupByRequest, matchesQuery, outcomeLabel, quantityLabel, reasonLabel,
+  PERSONA_LABEL, REPEAT_UNCONFIRMED, SIZE_LABEL, confirmedState, filterLines, formatDay, groupByRequest, headerParts, matchesQuery, outcomeLabel, quantityLabel, reasonLabel,
   sortGroups, type DemandLine, type DemandView as View, type RequestGroup,
 } from "@/lib/demand-screen";
 
@@ -71,7 +71,10 @@ function statusLabel(m: SavedMatch): string {
 
 /** A line under a request header that already shows its source need not repeat it. */
 const sameSource = (a: DemandLine, b: DemandLine) =>
-  a.source_label === b.source_label && a.evidence_url === b.evidence_url && a.basis === b.basis && a.evidence_quote === b.evidence_quote;
+  a.source === b.source && a.evidence_url === b.evidence_url && a.basis === b.basis && a.evidence_quote === b.evidence_quote;
+
+/** An email address as a buyer name stays on one line with an ellipsis; words wrap as before. */
+const nameClass = (name: string | null) => (name?.includes("@") ? css.oneLine : css.clamp2);
 
 type Loaded = Partial<Record<View, DemandLine[]>>;
 const ALL = "all";
@@ -144,26 +147,27 @@ export function DemandView() {
   }, []);
 
   const ownerNow = owner ?? me ?? ALL;
-  const openLines = data.open ?? [];
-  const personas = useMemo(() => [...new Set(openLines.map((l) => l.persona ?? "none"))].sort(), [openLines]);
+  // One rule for every number on the page: the owner, persona, size and search filters apply to all three views, so a
+  // tab count is what the table shows when you open it, and the cards count the same open lines.
+  const visible = useMemo(() => {
+    const through = (lines: DemandLine[] | undefined) =>
+      filterLines(lines ?? [], { owner: ownerNow, persona, size }).filter((l) => matchesQuery(l, query));
+    return { open: through(data.open), repeat: through(data.repeat), history: through(data.history) };
+  }, [data, ownerNow, persona, size, query]);
+  const personas = useMemo(
+    () => [...new Set([...(data.open ?? []), ...(data.repeat ?? []), ...(data.history ?? [])].map((l) => l.persona ?? "none"))].sort(), [data]);
 
-  const groups = useMemo(() => {
-    const filtered = filterOpen(openLines, { owner: ownerNow, persona, size }).filter((l) => matchesQuery(l, query));
-    return sortGroups(groupByRequest(filtered));
-  }, [openLines, ownerNow, persona, size, query]);
+  const groups = useMemo(() => sortGroups(groupByRequest(visible.open)), [visible.open]);
+  const repeat = visible.repeat;
+  const history = visible.history;
 
-  const repeat = useMemo(() => (data.repeat ?? []).filter((l) => matchesQuery(l, query)), [data.repeat, query]);
-  const history = useMemo(() => (data.history ?? []).filter((l) => matchesQuery(l, query)), [data.history, query]);
-
-  // The strip counts what the owner, persona and size filters leave, so it agrees with the table.
-  const inScope = useMemo(() => filterOpen(openLines, { owner: ownerNow, persona, size }), [openLines, ownerNow, persona, size]);
   const counts = {
-    open: openLines.length, repeat: data.repeat?.length ?? 0, history: data.history?.length ?? 0,
-    late: inScope.filter((l) => waitingLabel(l).late).length,
-    requests: new Set(inScope.map((l) => l.request_id ?? l.id)).size,
-    lines: inScope.length,
+    open: visible.open.length, repeat: repeat.length, history: history.length,
+    late: visible.open.filter((l) => waitingLabel(l).late).length,
+    requests: groups.length,
+    lines: visible.open.length,
   };
-  const shownCount = view === "open" ? groups.reduce((n, g) => n + g.lines.length, 0) : view === "repeat" ? repeat.length : history.length;
+  const shownCount = counts[view];
   const empty = loaded && shownCount === 0;
 
   const renderPanel = (line: DemandLine) => {
@@ -215,7 +219,7 @@ export function DemandView() {
     );
   };
 
-  const lineCells = (line: DemandLine, opts: { grouped: boolean; sameSource?: boolean }) => {
+  const lineCells = (line: DemandLine, opts: { grouped: boolean; header?: (string | null)[]; sameSource?: boolean }) => {
     const isOpen = open === line.id;
     const wait = waitingLabel(line);
     const summary = matchSummary(line);
@@ -224,7 +228,7 @@ export function DemandView() {
         <td><span className={css.ref}>{line.ref ?? "–"}</span></td>
         <td>
           <button type="button" className={css.rowBtn} onClick={() => void openLine(line)} aria-expanded={isOpen}>
-            <span className={`${css.buyer} ${opts.grouped ? css.calm : ""} ${css.clamp2}`}>
+            <span className={`${css.buyer} ${opts.grouped ? css.calm : ""} ${nameClass(opts.grouped ? null : line.buyer ?? line.email)}`} title={opts.grouped ? undefined : line.buyer ?? line.email ?? undefined}>
               {opts.grouped ? `Line ${line.line_no ?? ""}`.trim() : line.buyer ?? line.email ?? "Unknown buyer"}
             </span>
             <span className={`${css.sub} ${css.clamp2}`}>{[opts.grouped ? null : line.location, line.owner].filter(Boolean).join(" · ")}</span>
@@ -233,7 +237,7 @@ export function DemandView() {
         <td>
           <span className={css.clamp2} title={line.wants}>{line.wants}</span>
           <span className={`${css.sub} ${css.clamp2} ${css.num} ${css.qty}`} title={line.quantity ?? undefined}>
-            {[quantityLabel(line), line.ceiling ? `ceiling ${line.ceiling}` : null].filter(Boolean).join(" · ")}
+            {[quantityLabel(line, opts.grouped ? opts.header : []), line.ceiling ? `ceiling ${line.ceiling}` : null].filter(Boolean).join(" · ")}
           </span>
           {!opts.sameSource && <SourceNote line={line} />}
         </td>
@@ -260,7 +264,7 @@ export function DemandView() {
   const groupHead = (group: RequestGroup) => (
     <tr key={`${group.key}-head`} className={css.groupHead}>
       <td><span className={css.ref}>{group.ref ?? "–"}</span></td>
-      <td><span className={`${css.buyer} ${css.clamp2}`}>{group.buyer ?? "Unknown buyer"}</span><span className={css.sub}>{group.owner}</span></td>
+      <td><span className={`${css.buyer} ${nameClass(group.buyer)}`} title={group.buyer ?? undefined}>{group.buyer ?? "Unknown buyer"}</span><span className={css.sub}>{group.owner}</span></td>
       <td colSpan={6}>
         <span className={css.clamp2} title={[group.total_quantity, group.batch_rule, group.price_rule].filter(Boolean).join(" · ")}>
           {[group.total_quantity, group.batch_rule, group.price_rule].filter(Boolean).join(" · ") || "No total stated"}
@@ -278,7 +282,6 @@ export function DemandView() {
           <div className={ov.titleRow}>
             <h1 className={ov.title}>Demand</h1>
           </div>
-          <p className={`${ov.sub}`} style={{ margin: 0 }}>Every buyer request with its product lines, and what we matched. Replies are drafted in Relay; nothing sends from here.</p>
         </div>
 
         {view === "open" && (
@@ -298,9 +301,7 @@ export function DemandView() {
               </button>
             ))}
           </div>
-          {view === "open" && (
-            <>
-              <select aria-label="Owner" className={css.select} value={ownerNow} onChange={(e) => setOwner(e.target.value)}>
+          <select aria-label="Owner" className={css.select} value={ownerNow} onChange={(e) => setOwner(e.target.value)}>
                 <option value={ALL}>All owners</option>
                 {["Alex", "Ari", "Sean"].map((o) => <option key={o} value={o}>{o}</option>)}
               </select>
@@ -312,8 +313,6 @@ export function DemandView() {
                 <option value={ALL}>All sizes</option>
                 {Object.entries(SIZE_LABEL).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
               </select>
-            </>
-          )}
           <label className={ov.search} htmlFor="demand-search">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
             <input id="demand-search" type="search" placeholder={view === "history" ? "Product, buyer or code" : "Code, buyer or battery"} value={query} onChange={(e) => setQuery(e.target.value)}
@@ -362,7 +361,7 @@ export function DemandView() {
                       {grouped && groupHead(group)}
                       {group.lines.map((line) => (
                         <Fragment key={line.id}>
-                          <tr className={`${open === line.id ? css.open : ""} ${grouped ? css.inGroup : ""}`}>{lineCells(line, { grouped, sameSource: grouped && sameSource(line, group.lines[0]) })}</tr>
+                          <tr className={`${open === line.id ? css.open : ""} ${grouped ? css.inGroup : ""}`}>{lineCells(line, { grouped, header: headerParts(group), sameSource: grouped && sameSource(line, group.lines[0]) })}</tr>
                           {open === line.id && renderPanel(line)}
                         </Fragment>
                       ))}
@@ -378,19 +377,19 @@ export function DemandView() {
                         <td><span className={css.ref}>{line.ref ?? "–"}</span></td>
                         <td>
                           <button type="button" className={css.rowBtn} onClick={() => void openLine(line)} aria-expanded={open === line.id}>
-                            <span className={`${css.buyer} ${css.clamp2}`}>{line.buyer ?? "Unknown buyer"}</span>
+                            <span className={`${css.buyer} ${nameClass(line.buyer)}`} title={line.buyer ?? undefined}>{line.buyer ?? "Unknown buyer"}</span>
                             <span className={`${css.sub} ${css.clamp2}`}>{[line.owner, line.persona ? PERSONA_LABEL[line.persona] ?? line.persona : null].filter(Boolean).join(" · ")}</span>
                           </button>
                         </td>
                         <td>
                           <span className={css.clamp2} title={line.wants}>{line.wants}</span>
-                          {confirmed.review && <span className={`${css.sub} ${css.qty}`} title="Asked for regularly, but no one has confirmed it as Repeat yet">To review</span>}
+                          {confirmed.review && <span className={`${css.sub} ${css.qty}`} title="Asked for regularly, but no one has confirmed it as Repeat yet">{REPEAT_UNCONFIRMED}</span>}
                           <SourceNote line={line} />
                         </td>
                         <td className={css.num}>{line.volume ?? "–"}</td>
                         <td className={css.num}>{line.ceiling ?? "–"}</td>
                         <td className={`${css.nowrap} ${css.num} ${confirmed.stale ? css.amber : ""}`} title={confirmed.stale ? "Not confirmed for 3 months" : undefined}>{confirmed.text}</td>
-                        <td className={`${css.nowrap} ${css.num} ${css.calm}`}>{line.last_offered_on ?? "Never"}</td>
+                        <td className={`${css.nowrap} ${css.num} ${css.calm}`}>{formatDay(line.last_offered_on) || "Never"}</td>
                         <td className={css.num}>{line.deals_paid}</td>
                       </tr>
                       {open === line.id && renderPanel(line)}
@@ -404,15 +403,15 @@ export function DemandView() {
                       <td><span className={css.ref}>{line.ref ?? "–"}</span></td>
                       <td>
                         <button type="button" className={css.rowBtn} onClick={() => void openLine(line)} aria-expanded={open === line.id}>
-                          <span className={`${css.buyer} ${css.clamp2}`}>{line.buyer ?? line.email ?? "Unknown buyer"}</span>
+                          <span className={`${css.buyer} ${nameClass(line.buyer ?? line.email)}`} title={line.buyer ?? line.email ?? undefined}>{line.buyer ?? line.email ?? "Unknown buyer"}</span>
                           <span className={`${css.sub} ${css.clamp2}`}>{line.owner}</span>
                         </button>
                       </td>
                       <td><span className={css.clamp2} title={line.wants}>{line.wants}</span><SourceNote line={line} /></td>
                       <td><span className={`${css.chip} ${line.status === "filled" ? css.chipWon : ""}`}>{outcomeLabel(line)}</span></td>
                       <td className={css.calm}>{reasonLabel(line.status_reason) || "–"}</td>
-                      <td className={`${css.nowrap} ${css.num} ${css.calm}`}>{line.asked_on ?? "–"}</td>
-                      <td className={`${css.nowrap} ${css.num} ${css.calm}`}>{line.closed_on ?? "–"}</td>
+                      <td className={`${css.nowrap} ${css.num} ${css.calm}`}>{formatDay(line.asked_on) || "–"}</td>
+                      <td className={`${css.nowrap} ${css.num} ${css.calm}`}>{formatDay(line.closed_on) || "–"}</td>
                     </tr>
                     {open === line.id && renderPanel(line)}
                   </Fragment>

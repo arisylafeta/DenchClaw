@@ -7,7 +7,7 @@
 
 .scroll { overflow-x: auto; }
 /* Fixed columns (the <colgroup> sets them): long words wrap inside their column instead of widening the table. */
-.table { width: 100%; min-width: 840px; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
+.table { width: 100%; min-width: 1100px; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
 .table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--ov-sub); padding: 11px 12px; border-bottom: 1px solid var(--ov-hairline); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .table td { padding: 12px; border-top: 1px solid var(--ov-row-line); vertical-align: top; overflow-wrap: anywhere; }
 .table tbody tr.open > td { background: var(--ov-row-hover); }
@@ -59,8 +59,8 @@
 .table tbody tr.inGroup > td:first-child { padding-left: 24px; }
 .amber { color: var(--ov-you); font-weight: 650; }
 
-/* Source under a line: quiet text; researched is said in words, a missing source is a small outlined marker. */
+/* Source under a line: quiet text; researched is said in words, a missing source is plain muted text too. */
 .source { display: flex; flex-wrap: wrap; gap: 2px 8px; margin-top: 3px; }
 .researched { font-weight: 650; }
 .link { color: inherit; text-decoration: underline; }
-.noSource { border: 1px solid var(--ov-control-line); border-radius: 4px; padding: 0 5px; font-size: 11px; }
+.oneLine { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

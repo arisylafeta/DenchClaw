@@ -17,7 +17,6 @@ export type DemandLine = {
   persona: string | null;
   owner: string | null;
   email: string | null;
-  source: string | null;
   location: string | null;
   /** The buyer's words for this line. */
   wants: string;
@@ -50,15 +49,15 @@ export type DemandLine = {
   waiting_since: string | null;
   matches: { live: number; best: string | null; covers: number | null; needed: number | null };
   checked_at: string | null;
-  /** Where the line came from. Null on a database without the source columns. */
-  basis: "stated" | "researched" | "inferred" | null;
+  /** Where the line came from, from demand_v. */
+  basis: "stated" | "researched" | "inferred";
   channel: string | null;
   channel_detail: string | null;
   evidence_url: string | null;
   evidence_quote: string | null;
   evidence_checked_on: string | null;
-  /** One short label, built in SQL: "Email: a@b.com", "Website form". */
-  source_label: string | null;
+  /** One short label, built in SQL (demand_v.source): "Email: a@b.com", "Website form". */
+  source: string | null;
   /** Product words (make, model, part numbers, kWh) for the History search. */
   search: string;
 };
@@ -98,23 +97,49 @@ export function outcomeLabel(line: Pick<DemandLine, "status" | "filled_short">):
   return line.status === "not_filled" ? "Not filled" : "Open";
 }
 
-/** "100 of 150 packs left" for a part-filled line, else the buyer's own quantity words. */
-export function quantityLabel(line: Pick<DemandLine, "quantity" | "qty_unit" | "qty_total" | "remaining_qty" | "filled_qty">): string {
+/** One date format on every demand screen: "12 Nov" this year, "11 Nov 2025" any other year. */
+export function formatDay(iso: string | null | undefined, today = new Date()): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso ?? "");
+  if (!m) return "";
+  const month = MONTHS[Number(m[2]) - 1];
+  if (!month) return "";
+  const day = `${Number(m[3])} ${month}`;
+  return Number(m[1]) === today.getUTCFullYear() ? day : `${day} ${m[1]}`;
+}
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+const same = (a: string | null | undefined, b: string | null | undefined) => (a ?? "").trim().toLowerCase() === (b ?? "").trim().toLowerCase();
+
+/**
+ * "100 of 150 packs left" for a part-filled line, else the buyer's own quantity words. Empty when the request header
+ * already shows the same words (the header is its text parts: total, batch rule, price rule), or the line has none, so a quantity is said once.
+ */
+export function quantityLabel(
+  line: Pick<DemandLine, "quantity" | "qty_unit" | "qty_total" | "remaining_qty" | "filled_qty">, header: (string | null)[] = [],
+): string {
   const unit = line.qty_unit ? ` ${line.qty_unit}` : "";
   if (line.remaining_qty != null && line.qty_total != null && (line.filled_qty ?? 0) > 0) return `${line.remaining_qty} of ${line.qty_total}${unit} left`;
+  const shown = header.filter((h): h is string => !!h?.trim());
+  if (shown.length) return line.quantity && !shown.some((h) => same(line.quantity, h)) ? `Qty ${line.quantity}` : "";
   return line.quantity ? `Qty ${line.quantity}` : "Qty not stated";
 }
 
 const DAY = 864e5;
 const dayNumber = (iso: string, today: Date) => Math.round((Date.parse(`${today.toISOString().slice(0, 10)}T00:00:00Z`) - Date.parse(`${iso.slice(0, 10)}T00:00:00Z`)) / DAY);
 
-/** A standing line is stale when the buyer last confirmed it more than 3 months ago, or never did. */
+/** A standing line is stale when the buyer last confirmed it more than 3 months ago, or never did. `review`: no person has confirmed Repeat. */
 export function confirmedState(line: Pick<DemandLine, "last_confirmed_on" | "repeat">, today = new Date()): { text: string; stale: boolean; review: boolean } {
   const review = !line.repeat;
   if (!line.last_confirmed_on) return { text: "Never", stale: true, review };
   const months = dayNumber(line.last_confirmed_on, today) / 30.4;
-  return { text: line.last_confirmed_on, stale: months > 3, review };
+  return { text: formatDay(line.last_confirmed_on, today), stale: months > 3, review };
 }
+
+/** The words for a Repeat line whose Repeat a person has not confirmed. */
+export const REPEAT_UNCONFIRMED = "Repeat not confirmed";
+
+/** The request header's text parts, in the order they show. */
+export const headerParts = (g: Pick<RequestGroup, "total_quantity" | "batch_rule" | "price_rule">) => [g.total_quantity, g.batch_rule, g.price_rule];
 
 /** Lines under their request, in the order the lines came. A request with no id (cannot happen after the backfill) stands alone. */
 export function groupByRequest(lines: DemandLine[]): RequestGroup[] {
@@ -151,9 +176,10 @@ export function sortGroups(groups: RequestGroup[]): RequestGroup[] {
   });
 }
 
-export type OpenFilters = { owner: string; persona: string; size: string };
+export type LineFilters = { owner: string; persona: string; size: string };
 
-export function filterOpen(lines: DemandLine[], f: OpenFilters): DemandLine[] {
+/** Owner, persona and size, for every view: the tab counts, the cards and the table all read through this. */
+export function filterLines(lines: DemandLine[], f: LineFilters): DemandLine[] {
   return lines.filter((l) => (f.owner === "all" || l.owner === f.owner) && (f.persona === "all" || (l.persona ?? "none") === f.persona)
     && (f.size === "all" || l.size === f.size));
 }
@@ -196,15 +222,13 @@ export function splitForCompany(lines: DemandLine[]): { open: RequestGroup[]; re
 /** Researched or inferred: not something the buyer told us. */
 export const isResearched = (line: Pick<DemandLine, "basis">): boolean => line.basis === "researched" || line.basis === "inferred";
 
-/** A stated line with neither a link nor the buyer's words: a person should add the source. Never flagged when basis is unknown. */
-export function lacksSource(line: Pick<DemandLine, "basis" | "evidence_url" | "evidence_quote">): boolean {
-  return line.basis === "stated" && !line.evidence_url?.trim() && !line.evidence_quote?.trim();
+/** Nothing to show where the request came from: no link and no words (the backfill's no_evidence rule). */
+export function lacksSource(line: Pick<DemandLine, "evidence_url" | "evidence_quote">): boolean {
+  return !line.evidence_url?.trim() && !line.evidence_quote?.trim();
 }
 
-/** The quiet source text under a line: "Researched" first when it is, then the label. */
-export function sourceText(line: Pick<DemandLine, "basis" | "source_label" | "channel" | "evidence_checked_on">): string {
-  const base = line.source_label ?? line.channel?.replace(/_/g, " ") ?? "";
-  if (!isResearched(line as Pick<DemandLine, "basis">)) return base;
-  const label = line.basis === "inferred" ? "Inferred" : "Researched";
-  return [label, base.replace(/^(Researched|Inferred):\s*/i, ""), line.evidence_checked_on ? `checked ${line.evidence_checked_on}` : ""].filter(Boolean).join(" · ");
+/** The quiet source text under a line: demand_v.source, with the date checked when it was researched. */
+export function sourceText(line: Pick<DemandLine, "basis" | "source" | "evidence_checked_on">, today = new Date()): string {
+  const checked = isResearched(line) && line.evidence_checked_on ? `checked ${formatDay(line.evidence_checked_on, today)}` : "";
+  return [line.source, checked].filter(Boolean).join(" · ");
 }

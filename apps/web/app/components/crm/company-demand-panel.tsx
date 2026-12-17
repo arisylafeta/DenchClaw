@@ -2,11 +2,10 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  PERSONA_LABEL, SIZE_LABEL, confirmedState, outcomeLabel, quantityLabel, reasonLabel, splitForCompany,
+  PERSONA_LABEL, REPEAT_UNCONFIRMED, SIZE_LABEL, confirmedState, formatDay, headerParts, outcomeLabel, quantityLabel, reasonLabel, splitForCompany,
   type CompanyStrip, type DemandLine, type RequestGroup,
 } from "@/lib/demand-screen";
 import { SourceNote } from "../demand/source-note";
-import { formatDayLabel } from "./format-relative-date";
 
 const cardStyle = { borderColor: "var(--color-border)", background: "var(--color-surface)" };
 const muted = { color: "var(--color-text-muted)" };
@@ -43,7 +42,7 @@ export function CompanyDemandStrip({ state }: { state: CompanyDemandState }) {
     ["Open requests", String(strip.open_requests)],
     ["Repeat lines", String(strip.repeat_lines)],
     ["Deals", String(strip.deals_paid)],
-    ["Last contact", strip.last_contact_on ? formatDayLabel(strip.last_contact_on) : "Never"],
+    ["Last contact", strip.last_contact_on ? formatDay(strip.last_contact_on) : "Never"],
   ];
   return (
     <dl aria-label="Buyer summary" className="grid grid-cols-2 gap-x-6 gap-y-2 rounded-2xl border p-4 text-[13px] sm:grid-cols-3 lg:grid-cols-6" style={cardStyle}>
@@ -57,13 +56,13 @@ export function CompanyDemandStrip({ state }: { state: CompanyDemandState }) {
   );
 }
 
-function Line({ line, extra }: { line: DemandLine; extra?: React.ReactNode }) {
+function Line({ line, extra, header }: { line: DemandLine; extra?: React.ReactNode; header?: (string | null)[] }) {
   return (
     <li className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 border-t py-2 text-[13px] first:border-t-0" style={{ borderColor: "var(--color-border)" }}>
       <div className="min-w-0 flex-1">
         <div style={{ color: "var(--color-text)" }}>{line.wants}</div>
         <div className="text-[12px]" style={muted}>
-          {[quantityLabel(line), line.ceiling ? `ceiling ${line.ceiling}` : null, line.asked_on ? `asked ${formatDayLabel(line.asked_on)}` : null]
+          {[quantityLabel(line, header), line.ceiling ? `ceiling ${line.ceiling}` : null, line.asked_on ? `asked ${formatDay(line.asked_on)}` : null]
             .filter(Boolean).join(" · ")}
         </div>
         <SourceNote line={line} />
@@ -76,7 +75,7 @@ function Line({ line, extra }: { line: DemandLine; extra?: React.ReactNode }) {
 }
 
 function Group({ group }: { group: RequestGroup }) {
-  const rule = [group.total_quantity, group.batch_rule, group.price_rule].filter(Boolean).join(" · ");
+  const rule = headerParts(group).filter(Boolean).join(" · ");
   return (
     <div className="border-t pt-3 first:border-t-0 first:pt-0" style={{ borderColor: "var(--color-border)" }}>
       <div className="flex flex-wrap items-baseline gap-x-3 text-[13px]">
@@ -86,7 +85,7 @@ function Group({ group }: { group: RequestGroup }) {
       </div>
       <ul>
         {group.lines.map((line) => (
-          <Line key={line.id} line={line} extra={
+          <Line key={line.id} line={line} header={headerParts(group)} extra={
             <>
               <span className="rounded-full px-2 py-0.5" style={chip}>{SIZE_LABEL[line.size]}</span>
               <span className="rounded-full px-2 py-0.5" style={chip}>{line.stage}</span>
@@ -130,9 +129,9 @@ export function CompanyDemandPanel({ state }: { state: CompanyDemandState }) {
                       <>
                         {line.volume && <span>{line.volume}</span>}
                         <span style={confirmed.stale ? { color: "var(--color-warning, #8a5300)" } : undefined}>
-                          {confirmed.text === "Never" ? "Never confirmed" : `Confirmed ${formatDayLabel(confirmed.text)}`}
+                          {confirmed.text === "Never" ? "Never confirmed" : `Confirmed ${confirmed.text}`}
                         </span>
-                        {confirmed.review && <span title="Asked for regularly, but not yet confirmed as Repeat">To review</span>}
+                        {confirmed.review && <span title="Asked for regularly, but no one has confirmed it as Repeat yet">{REPEAT_UNCONFIRMED}</span>}
                       </>
                     } />
                   );

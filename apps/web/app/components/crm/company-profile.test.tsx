@@ -190,7 +190,7 @@ function mockFetchForCompany() {
       if (/\/demand$/.test(url)) {
         const line = { id: "l1", ref: "W-0001", request_id: "r1", request_ref: "W-0001", line_no: 1, wants: "Packs, NMC / LFP, 30+ kWh", size: "small",
           stage: "New", status: "open", standing: false, repeat: false, asked_on: "2026-12-01", quantity: null, qty_unit: null, qty_total: null,
-          remaining_qty: null, filled_qty: null, ceiling: null, owner: "Alex", basis: null, source_label: null, evidence_url: null, evidence_quote: null };
+          remaining_qty: null, filled_qty: null, ceiling: null, owner: "Alex", basis: "stated", source: null, evidence_url: null, evidence_quote: null };
         return Promise.resolve(new Response(JSON.stringify({
           strip: { persona: "trader", buys: ["packs"], open_requests: 1, repeat_lines: 0, deals_paid: 0, last_contact_on: null }, lines: [line],
         }), { status: 200 }));
@@ -347,7 +347,7 @@ describe("CompanyProfile tab reset on entry change", () => {
       if (/\/demand$/.test(url)) {
         const line = { id: "l1", ref: "W-0001", request_id: "r1", request_ref: "W-0001", line_no: 1, wants: "Packs, NMC / LFP, 30+ kWh", size: "small",
           stage: "New", status: "open", standing: false, repeat: false, asked_on: "2026-12-01", quantity: null, qty_unit: null, qty_total: null,
-          remaining_qty: null, filled_qty: null, ceiling: null, owner: "Alex", basis: null, source_label: null, evidence_url: null, evidence_quote: null };
+          remaining_qty: null, filled_qty: null, ceiling: null, owner: "Alex", basis: "stated", source: null, evidence_url: null, evidence_quote: null };
         return Promise.resolve(new Response(JSON.stringify({
           strip: { persona: "trader", buys: ["packs"], open_requests: 1, repeat_lines: 0, deals_paid: 0, last_contact_on: null }, lines: [line],
         }), { status: 200 }));

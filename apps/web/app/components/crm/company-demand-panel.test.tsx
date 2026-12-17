@@ -7,12 +7,12 @@ import { CompanyDemandPanel, CompanyDemandStrip, useCompanyDemand } from "./comp
 
 const line = (patch: Partial<DemandLine>): DemandLine => ({
   id: "l1", ref: "W-0001", request_id: "r1", request_ref: "W-0001", line_no: 1, buyer: "Buyer", company_id: "co_1", persona: null, owner: "Alex",
-  email: null, source: null, location: null, wants: "Leaf 40 kWh packs", total_quantity: null, batch_rule: null, price_rule: null,
+  email: null, location: null, wants: "Leaf 40 kWh packs", total_quantity: null, batch_rule: null, price_rule: null,
   quantity: null, qty_unit: null, qty_total: null, remaining_qty: null, filled_qty: null, size: "small", standing: false, repeat: false,
   ceiling: null, volume: null, asked_on: "2026-12-01", last_confirmed_on: null, last_offered_on: null, deals_paid: 0, status: "open",
   status_reason: null, filled_short: false, closed_on: null, stage: "New", waiting_on: null, waiting_since: null,
-  matches: { live: 0, best: null, covers: null, needed: null }, checked_at: null, basis: null, channel: null, channel_detail: null,
-  evidence_url: null, evidence_quote: null, evidence_checked_on: null, source_label: null, search: "", ...patch,
+  matches: { live: 0, best: null, covers: null, needed: null }, checked_at: null, basis: "stated", channel: null, channel_detail: null,
+  evidence_url: null, evidence_quote: null, evidence_checked_on: null, source: null, search: "", ...patch,
 });
 
 const strip = { persona: "trader", buys: ["packs", "modules"], open_requests: 2, repeat_lines: 1, deals_paid: 3, last_contact_on: "2026-12-10" };
@@ -66,13 +66,38 @@ describe("company demand panel", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Boom");
   });
 
-  it("labels researched lines and flags a stated line with no source", async () => {
+  it("shows the request's quantity once and a line's own only when it differs", async () => {
     serve([
-      line({ id: "a", wants: "Researched line", basis: "researched", source_label: "Researched: example.com", evidence_checked_on: "2026-12-10" }),
-      line({ id: "b", request_id: "r2", wants: "Stated line", basis: "stated" }),
+      line({ id: "a", request_id: "r1", request_ref: "W-r1", wants: "Open A", total_quantity: "100 to 200 packs", quantity: "100 to 200 packs" }),
+      line({ id: "b", request_id: "r1", request_ref: "W-r1", line_no: 2, wants: "Open B", total_quantity: "100 to 200 packs", quantity: "40 packs" }),
     ]);
     render(<Page lines={[]} />);
-    expect(await screen.findByText(/Researched · example.com · checked 2026-12-10/)).toBeTruthy();
-    expect(screen.getByText("no source")).toBeTruthy();
+    await screen.findByText("Open A");
+    expect(screen.getAllByText(/100 to 200 packs/)).toHaveLength(1);
+    expect(screen.queryByText(/Qty 100 to 200 packs/)).toBeNull();
+    expect(screen.getByText(/Qty 40 packs/)).toBeTruthy();
+  });
+
+  it("repeat lines: Repeat not confirmed, amber when stale, dates in one format", async () => {
+    serve([
+      line({ id: "c", request_id: "r2", standing: true, repeat: false, wants: "Standing C", last_confirmed_on: "2020-01-05", asked_on: "2019-03-02" }),
+    ]);
+    render(<Page lines={[]} />);
+    await screen.findByText("Standing C");
+    expect(screen.getByText("Repeat not confirmed")).toBeTruthy();
+    expect(screen.queryByText("To review")).toBeNull();
+    expect(screen.getByText("Confirmed 5 Jan 2020").style.color).toMatch(/warning/);
+    expect(screen.getByText(/asked 2 Mar 2019/)).toBeTruthy();
+  });
+
+  it("labels researched lines, and says No source only when there is no link and no words", async () => {
+    serve([
+      line({ id: "a", wants: "Researched line", basis: "researched", source: "Researched: example.com", evidence_checked_on: "2020-12-10", evidence_url: "https://example.com" }),
+      line({ id: "b", request_id: "r2", wants: "Stated line", basis: "stated" }),
+      line({ id: "c", request_id: "r3", wants: "Has words", evidence_quote: "We want packs", source: "Email: a@b.test" }),
+    ]);
+    render(<Page lines={[]} />);
+    expect(await screen.findByText("Researched: example.com · checked 10 Dec 2020")).toBeTruthy();
+    expect(screen.getAllByText("No source")).toHaveLength(1);
   });
 });

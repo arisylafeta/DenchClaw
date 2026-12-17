@@ -1,17 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
-  confirmedState, filterOpen, groupByRequest, lacksSource, matchesQuery, outcomeLabel, ownerFromEmail, quantityLabel, reasonLabel,
+  confirmedState, filterLines, formatDay, groupByRequest, lacksSource, matchesQuery, outcomeLabel, ownerFromEmail, quantityLabel, reasonLabel,
   sortGroups, sourceText, splitForCompany, type DemandLine,
 } from "./demand-screen";
 
 const line = (patch: Partial<DemandLine>): DemandLine => ({
   id: "l1", ref: "W-0001", request_id: "r1", request_ref: "W-0001", line_no: 1, buyer: "Buyer", company_id: null, persona: null, owner: "Alex",
-  email: null, source: null, location: null, wants: "Leaf 40 kWh packs", total_quantity: null, batch_rule: null, price_rule: null,
+  email: null, location: null, wants: "Leaf 40 kWh packs", total_quantity: null, batch_rule: null, price_rule: null,
   quantity: null, qty_unit: null, qty_total: null, remaining_qty: null, filled_qty: null, size: "small", standing: false, repeat: false,
   ceiling: null, volume: null, asked_on: "2026-12-01", last_confirmed_on: null, last_offered_on: null, deals_paid: 0, status: "open",
   status_reason: null, filled_short: false, closed_on: null, stage: "New", waiting_on: null, waiting_since: null,
-  matches: { live: 0, best: null, covers: null, needed: null }, checked_at: null, basis: null, channel: null, channel_detail: null,
-  evidence_url: null, evidence_quote: null, evidence_checked_on: null, source_label: null, search: "", ...patch,
+  matches: { live: 0, best: null, covers: null, needed: null }, checked_at: null, basis: "stated", channel: null, channel_detail: null,
+  evidence_url: null, evidence_quote: null, evidence_checked_on: null, source: null, search: "", ...patch,
 });
 
 describe("grouping and order", () => {
@@ -44,11 +44,11 @@ describe("grouping and order", () => {
 describe("filters and search", () => {
   const lines = [line({ id: "1", owner: "Alex", persona: "trader", size: "bulk" }), line({ id: "2", owner: "Sean", persona: null, size: "small" })];
   it("filters by owner, persona and size", () => {
-    expect(filterOpen(lines, { owner: "Sean", persona: "all", size: "all" }).map((l) => l.id)).toEqual(["2"]);
-    expect(filterOpen(lines, { owner: "all", persona: "trader", size: "all" }).map((l) => l.id)).toEqual(["1"]);
-    expect(filterOpen(lines, { owner: "all", persona: "none", size: "all" }).map((l) => l.id)).toEqual(["2"]);
-    expect(filterOpen(lines, { owner: "all", persona: "all", size: "bulk" }).map((l) => l.id)).toEqual(["1"]);
-    expect(filterOpen(lines, { owner: "all", persona: "all", size: "all" })).toHaveLength(2);
+    expect(filterLines(lines, { owner: "Sean", persona: "all", size: "all" }).map((l) => l.id)).toEqual(["2"]);
+    expect(filterLines(lines, { owner: "all", persona: "trader", size: "all" }).map((l) => l.id)).toEqual(["1"]);
+    expect(filterLines(lines, { owner: "all", persona: "none", size: "all" }).map((l) => l.id)).toEqual(["2"]);
+    expect(filterLines(lines, { owner: "all", persona: "all", size: "bulk" }).map((l) => l.id)).toEqual(["1"]);
+    expect(filterLines(lines, { owner: "all", persona: "all", size: "all" })).toHaveLength(2);
   });
 
   it("finds Leaf 40 kWh however the kWh is spaced, in the product words", () => {
@@ -72,9 +72,28 @@ describe("labels", () => {
     expect(quantityLabel(line({}))).toBe("Qty not stated");
   });
 
+  it("says a quantity once: a line shows its own only when it differs from the request header", () => {
+    const header = ["100 to 200 packs", "batches of 12", null];
+    expect(quantityLabel(line({ quantity: "100 to 200 packs" }), header)).toBe("");
+    expect(quantityLabel(line({ quantity: " 100 to 200 PACKS " }), header)).toBe("");
+    expect(quantityLabel(line({ quantity: "40 packs" }), header)).toBe("Qty 40 packs");
+    expect(quantityLabel(line({ quantity: null }), header)).toBe("");
+    expect(quantityLabel(line({ quantity: null }), [null, " "])).toBe("Qty not stated");
+    expect(quantityLabel(line({ quantity: "150 packs", qty_unit: "packs", qty_total: 150, filled_qty: 50, remaining_qty: 100 }), header)).toBe("100 of 150 packs left");
+  });
+
+  it("writes every date as 12 Nov, or 11 Nov 2025 for another year", () => {
+    const today = new Date("2026-12-17T10:00:00Z");
+    expect(formatDay("2026-11-12", today)).toBe("12 Nov");
+    expect(formatDay("2026-01-05T09:00:00Z", today)).toBe("5 Jan");
+    expect(formatDay("2025-11-11", today)).toBe("11 Nov 2025");
+    expect(formatDay(null, today)).toBe("");
+    expect(formatDay("soon", today)).toBe("");
+  });
+
   it("marks a standing line amber after 3 months and flags one not yet confirmed Repeat", () => {
     const today = new Date("2026-12-17T10:00:00Z");
-    expect(confirmedState(line({ repeat: true, last_confirmed_on: "2026-11-27" }), today)).toEqual({ text: "2026-11-27", stale: false, review: false });
+    expect(confirmedState(line({ repeat: true, last_confirmed_on: "2026-11-27" }), today)).toEqual({ text: "27 Nov", stale: false, review: false });
     expect(confirmedState(line({ repeat: true, last_confirmed_on: "2026-07-30" }), today).stale).toBe(true);
     expect(confirmedState(line({ repeat: false, last_confirmed_on: null }), today)).toEqual({ text: "Never", stale: true, review: true });
   });
@@ -89,17 +108,18 @@ describe("labels", () => {
 });
 
 describe("source", () => {
-  it("flags a stated line with no link and no words, and never when the basis is unknown", () => {
-    expect(lacksSource({ basis: "stated", evidence_url: null, evidence_quote: " " })).toBe(true);
-    expect(lacksSource({ basis: "stated", evidence_url: "https://x.test", evidence_quote: null })).toBe(false);
-    expect(lacksSource({ basis: null, evidence_url: null, evidence_quote: null })).toBe(false);
+  it("lacks a source only when there is neither a link nor the buyer's words, whatever the basis", () => {
+    expect(lacksSource({ evidence_url: null, evidence_quote: " " })).toBe(true);
+    expect(lacksSource({ evidence_url: "https://x.test", evidence_quote: null })).toBe(false);
+    expect(lacksSource({ evidence_url: null, evidence_quote: "Looking for Leaf packs" })).toBe(false);
   });
 
-  it("says Researched with the date checked, never as the buyer's word", () => {
-    expect(sourceText(line({ basis: "researched", source_label: "Researched: example.com", evidence_checked_on: "2026-12-10" })))
-      .toBe("Researched · example.com · checked 2026-12-10");
-    expect(sourceText(line({ basis: "stated", source_label: "Website form" }))).toBe("Website form");
-    expect(sourceText(line({ basis: null, source_label: null, channel: "web_form" }))).toBe("web form");
+  it("reads demand_v.source, adding the date checked for researched lines", () => {
+    const today = new Date("2026-12-17T10:00:00Z");
+    expect(sourceText(line({ basis: "researched", source: "Researched: example.com", evidence_checked_on: "2026-12-10" }), today))
+      .toBe("Researched: example.com · checked 10 Dec");
+    expect(sourceText(line({ basis: "stated", source: "Website form", evidence_checked_on: "2026-12-10" }), today)).toBe("Website form");
+    expect(sourceText(line({ basis: "stated", source: null, channel: "web_form" }), today)).toBe("");
   });
 });
 
