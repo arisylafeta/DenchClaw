@@ -18,7 +18,7 @@ Fills the new fields from what the CRM already holds, and writes a preview with 
 Repeat is never set by rule: it needs the buyer's words and a person's yes, so the preview lists candidates.
 
 Preview is the default: everything runs in one REPEATABLE READ transaction that is rolled back, and the reports go
-to --out. The hand-check lists include no_evidence (open lines whose request has no link or quote), paid_but_open
+to --out. The hand-check lists include no_evidence (open lines, and lines archived as research, whose request has no link or quote), paid_but_open
 (a person closes them), and duplicate_no_keeper.
 --apply commits, unless buyer wants or the legacy demand fields changed or a demand row is not in exactly one place:
 then it rolls back too. Run --apply on the live CRM only after a backup and explicit approval.
@@ -454,9 +454,10 @@ def backfill_lines(cur, catalogue_ids, report):
                 queue.append(dict(base, check="no_buyer", detail=""))
             if not (ctx.get("owner") in ("Alex", "Ari", "Sean")):
                 queue.append(dict(base, check="no_owner", detail=""))
-            if not (evidence_url or evidence_quote):
-                # nothing to show where it came from: channel and detail are in the row so a person can find the email
-                queue.append(dict(base, check="no_evidence", detail=source_label))
+        # a line archived as research (legacy open, request not stated) is listed too: its request may have no source
+        if (status == "open" or (reason == "research" and row["status"] != "closed")) and not (evidence_url or evidence_quote):
+            # nothing to show where it came from: channel and detail are in the row so a person can find the email
+            queue.append(dict(base, check="no_evidence", detail=source_label))
         text = " ".join(filter(None, [row["summary"], row["quantity"], row["source_quote"], spec.get("conditions") if isinstance(spec.get("conditions"), str) else None]))
         if not research and status in ("open", "archived") and reason in (None, "moved_to_profile", "other") and (
                 spec.get("intent") == "standing" or REPEAT_WORDS.search(text)):
@@ -588,11 +589,15 @@ def apply_decisions(cur, decisions, report):
     done = Counter()
     for item in decisions.get("repeat", []):
         lid = line_id(item["line"])
-        cur.execute("select status, closed_reason from crm_bulk_listings where id = %s", (lid,))
-        status, closed_reason = cur.fetchone()
+        cur.execute("""select l.status, l.closed_reason, r.basis from crm_bulk_listings l
+                       left join crm_demand_requests r on r.id = l.request_id where l.id = %s""", (lid,))
+        status, closed_reason, basis = cur.fetchone()
         if status == "closed":
             raise SystemExit(f"decisions: repeat line {item['line']} is closed ({closed_reason}); "
                              "reopen it first, or leave it out: Repeat only goes on an open line")
+        if basis is not None and basis != "stated":
+            raise SystemExit(f"decisions: repeat line {item['line']} belongs to a {basis} request; only stated demand can "
+                             "be Repeat. Leave it out, or change the request to stated first")
         cur.execute("""update crm_bulk_listings set repeat = true, repeat_quote = %s, repeat_confirmed_by = %s,
                          repeat_confirmed_on = %s, demand_status = 'open', demand_status_reason = null
                        where id = %s""",
@@ -613,6 +618,9 @@ def apply_decisions(cur, decisions, report):
                           qty_max=line.get("qty_max"), qty_unit=line.get("qty_unit"), qty_source=line.get("qty_source"),
                           catalogue_id=line.get("catalogue_id"), line_no=n)
             if n == 1:
+                cur.execute("select 1 from crm_bulk_listings where id = %s", (f"{parent}_l2",))
+                if cur.fetchone():
+                    continue  # a re-run: the split already happened, so line 1 keeps what a person has done since
                 cur.execute("""update crm_bulk_listings set summary = %(summary)s, spec = %(spec)s::jsonb, qty_min = %(qty_min)s,
                                  qty_max = %(qty_max)s, qty_unit = %(qty_unit)s, qty_source = %(qty_source)s,
                                  catalogue_id = %(catalogue_id)s, line_no = 1 where id = %(id)s""", dict(fields, id=parent))
@@ -748,8 +756,9 @@ def run(conn, args, out):
         if decisions:
             apply_decisions(cur, decisions, report)
         late_checks(cur, queue)
-    except errors.SerializationFailure:
-        # a writer changed a row this run also changed after the snapshot began
+    except (errors.SerializationFailure, errors.UniqueViolation):
+        # a writer changed a row this run also changed after the snapshot began, or made a row this run was about to
+        # make (a request or a split line)
         conn.rollback()
         raise SystemExit("rolled back: a concurrent writer changed a row this run updates; run it again")
     after = snapshot(cur, skip)

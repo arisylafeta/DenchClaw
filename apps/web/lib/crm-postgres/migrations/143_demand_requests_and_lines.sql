@@ -108,16 +108,16 @@ end $$;
 
 -- A new request names its evidence: researched needs a source link, inferred needs the reasoning. This is an
 -- insert-only trigger, not a check constraint: a NOT VALID constraint is still checked on every update, so the 430
--- legacy research requests (many with no link) would make every later edit of them fail. A request made for a line that
--- already exists is the backfill giving a legacy row its header, and is exempt; a line being inserted does not exist
--- yet, so requests made with new lines, and requests written directly, are held to the rule.
+-- legacy research requests (many with no link) would make every later edit of them fail. Only a request written
+-- directly is held to the rule. A request made for a line (made_from_listing_id set, by the line trigger or the
+-- backfill) is not blocked: a legacy writer that leaves out source_url must not lose its whole insert, and the line
+-- is archived as research anyway. The backfill's no_evidence hand-check list shows it.
 create or replace function crm_demand_requests_new() returns trigger language plpgsql as $$
 begin
   NEW.basis := coalesce(NEW.basis, demand_basis_for_channel(NEW.channel));
   if (NEW.basis = 'researched' and nullif(btrim(coalesce(NEW.evidence_url, '')), '') is null)
      or (NEW.basis = 'inferred' and nullif(btrim(coalesce(NEW.evidence_quote, '')), '') is null) then
-    if NEW.made_from_listing_id is null
-       or not exists (select 1 from crm_bulk_listings where id = NEW.made_from_listing_id) then
+    if NEW.made_from_listing_id is null then
       raise exception 'a % demand request needs %', NEW.basis,
         case NEW.basis when 'researched' then 'evidence_url (the page it was found on)' else 'evidence_quote (the reasoning)' end
         using errcode = 'check_violation';
@@ -262,8 +262,9 @@ $$;
 -- Keeps every demand row a line of a request until intake writes requests itself (phase 3):
 --   insert without a request: a one-line request is made from the row (buyer, owner, channel, basis, evidence, asked on);
 --   demand_status follows status and closed_reason, unless the writer sets demand_status or its reason in the same
---   statement. A line whose request is researched or inferred is archived (research) instead of open: only stated
---   demand is work. The legacy status is left as it is.
+--   statement. The legacy status is left as it is.
+--   The guard at the end is the one place for "only stated demand is open": a line that ends up open under a
+--   researched or inferred request is archived (research), whoever wrote it and however it got there.
 --   an archived duplicate takes its keeper from context.duplicate_of, like the backfill.
 create or replace function crm_bulk_listings_demand_v2() returns trigger language plpgsql as $$
 declare legacy record; new_request text; request_ref text; line_channel text; line_basis text;
@@ -273,16 +274,10 @@ begin
     -- crm_bulk_demand writes with "on conflict (id) do nothing": a row that already exists gets nothing made here
     if TG_OP = 'INSERT' and exists (select 1 from crm_bulk_listings where id = NEW.id) then return NEW; end if;
     line_channel := demand_channel_from_source(NEW.source_kind, NEW.source_label);
-    line_basis := case when NEW.request_id is not null
-                       then (select basis from crm_demand_requests where id = NEW.request_id)
-                       else demand_basis_for_channel(line_channel) end;
+    line_basis := demand_basis_for_channel(line_channel);
     if NEW.demand_status is null then
       legacy := demand_status_from_legacy(NEW.status, NEW.closed_reason);
       NEW.demand_status := legacy.status; NEW.demand_status_reason := legacy.reason;
-      -- closed rows keep their real outcome; only a line that would be open work is archived
-      if line_basis is distinct from 'stated' and NEW.demand_status = 'open' then
-        NEW.demand_status := 'archived'; NEW.demand_status_reason := 'research';
-      end if;
     end if;
     if NEW.last_confirmed_on is null then
       NEW.last_confirmed_on := demand_last_confirmed(NEW.observed_on, NEW.spec, NEW.context);
@@ -306,10 +301,7 @@ begin
     end if;
   elsif (OLD.status is distinct from NEW.status or OLD.closed_reason is distinct from NEW.closed_reason)
         and OLD.demand_status is not distinct from NEW.demand_status
-        and OLD.demand_status_reason is not distinct from NEW.demand_status_reason
-        -- a researched or inferred line stays archived whatever its legacy status does
-        and not (OLD.demand_status = 'archived' and exists (
-                   select 1 from crm_demand_requests where id = NEW.request_id and basis <> 'stated')) then
+        and OLD.demand_status_reason is not distinct from NEW.demand_status_reason then
     legacy := demand_status_from_legacy(NEW.status, NEW.closed_reason);
     NEW.demand_status := legacy.status; NEW.demand_status_reason := legacy.reason;
   end if;
@@ -318,6 +310,12 @@ begin
     NEW.duplicate_of := null;
   elsif NEW.duplicate_of is null and NEW.context->>'duplicate_of' is distinct from NEW.id then
     select id into NEW.duplicate_of from crm_bulk_listings where id = NEW.context->>'duplicate_of';
+  end if;
+  -- the guard: covers a new line, a direct write of open, a legacy writer reopening a closed line, and a move to
+  -- another request. A closed line keeps its real outcome; only would-be open work is archived.
+  if NEW.demand_status = 'open' and NEW.request_id is not null
+     and exists (select 1 from crm_demand_requests where id = NEW.request_id and basis <> 'stated') then
+    NEW.demand_status := 'archived'; NEW.demand_status_reason := 'research'; NEW.duplicate_of := null;
   end if;
   return NEW;
 end $$;
@@ -356,6 +354,21 @@ create trigger crm_bulk_listings_demand_v2_delete after delete on crm_bulk_listi
   for each row when (OLD.kind = 'demand') execute function crm_bulk_listings_demand_v2_delete();
 
 -- Named to run after crm_bulk_listings_demand_ref (before-triggers run in name order), so the line's W- code exists.
+-- A request that becomes researched or inferred takes its open lines out of work (the line trigger's guard does the
+-- archiving). The other way does not reopen anything: a request changed back to stated leaves its lines archived,
+-- and a person reopens the ones that are real demand.
+create or replace function crm_demand_requests_basis_changed() returns trigger language plpgsql as $$
+begin
+  update crm_bulk_listings set demand_status = 'archived', demand_status_reason = 'research'
+    where request_id = NEW.id and kind = 'demand' and demand_status = 'open';
+  return NEW;
+end $$;
+
+drop trigger if exists crm_demand_requests_basis_changed on crm_demand_requests;
+create trigger crm_demand_requests_basis_changed after update of basis on crm_demand_requests
+  for each row when (OLD.basis is distinct from NEW.basis and NEW.basis <> 'stated')
+  execute function crm_demand_requests_basis_changed();
+
 drop trigger if exists crm_bulk_listings_demand_v2 on crm_bulk_listings;
 create trigger crm_bulk_listings_demand_v2 before insert or update on crm_bulk_listings
   for each row execute function crm_bulk_listings_demand_v2();

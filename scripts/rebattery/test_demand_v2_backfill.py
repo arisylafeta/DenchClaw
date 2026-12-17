@@ -334,11 +334,8 @@ def test_new_researched_and_inferred_requests_must_carry_their_evidence(cur):
         with pytest.raises(psycopg2.errors.CheckViolation):
             cur.execute(sql, args)
         cur.execute("rollback to savepoint s")
-    # a new research LINE with no link is held to the same rule, through the trigger that makes its request
-    cur.execute("savepoint s")
-    with pytest.raises(psycopg2.errors.CheckViolation):
-        new_demand(cur, co, source_kind="research")
-    cur.execute("rollback to savepoint s")
+    # a request made for a line is not blocked (see the no-evidence test below): the line is archived instead
+    new_demand(cur, co, source_kind="research")
     cur.execute("""insert into crm_demand_requests (ref, company_id, channel, basis, evidence_url, evidence_checked_on)
                    values ('W-t005', %s, 'research', 'researched', 'https://example.com/a', '2026-12-10')""", (co,))
     cur.execute("insert into crm_demand_requests (ref, company_id, basis, evidence_quote) values ('W-t006', %s, 'inferred', 'buys Leaf packs, so likely Zoe too')", (co,))
@@ -752,3 +749,119 @@ def test_repeat_on_a_line_closed_before_is_refused_with_a_clear_message(cur):
     open_line = new_demand(cur, co)
     bf.apply_decisions(cur, {"repeat": [{"line": open_line, "quote": "we take 10 a month", "confirmed_by": "Alex", "confirmed_on": "2026-12-10"}]}, {})
     assert one(cur, "select repeat from crm_bulk_listings where id = %s", (open_line,)) == (True,)
+
+
+# Only stated demand can be open: one guard, whoever writes ------------------------------------------------------------
+
+def research_request(cur, co, ref):
+    cur.execute("""insert into crm_demand_requests (ref, company_id, channel, basis, evidence_url)
+                   values (%s, %s, 'research', 'researched', 'https://example.com/a') returning id""", (ref, co))
+    return cur.fetchone()[0]
+
+
+def line_state(cur, lid):
+    return one(cur, "select demand_status, demand_status_reason from crm_bulk_listings where id = %s", (lid,))
+
+
+@needs_db
+def test_a_legacy_writer_cannot_reopen_a_closed_research_line(cur):
+    co = new_company(cur)
+    lid = new_demand(cur, co, source_kind="research", source_url="https://example.com/a", status="closed", reason="expired")
+    assert line_state(cur, lid) == ("not_filled", "lapsed")
+    cur.execute("update crm_bulk_listings set status = 'open', closed_reason = null where id = %s", (lid,))
+    assert line_state(cur, lid) == ("archived", "research")
+
+
+@needs_db
+def test_a_direct_write_of_open_under_a_research_request_is_archived_on_insert_and_update(cur):
+    co = new_company(cur)
+    request = research_request(cur, co, "W-t020")
+    lid = f"v2_{uuid.uuid4().hex[:10]}"
+    cur.execute("""insert into crm_bulk_listings (id, kind, party, company_id, summary, status, spec, request_id, line_no,
+                     demand_status) values (%s, 'demand', 'x', %s, 'Leaf', 'open', '{}', %s, 1, 'open')""", (lid, co, request))
+    assert line_state(cur, lid) == ("archived", "research")
+    cur.execute("update crm_bulk_listings set demand_status = 'open', demand_status_reason = null where id = %s", (lid,))
+    assert line_state(cur, lid) == ("archived", "research")
+
+
+@needs_db
+def test_moving_a_line_to_a_researched_request_archives_it(cur):
+    co = new_company(cur)
+    lid = new_demand(cur, co)
+    assert line_state(cur, lid) == ("open", None)
+    cur.execute("update crm_bulk_listings set request_id = %s where id = %s", (research_request(cur, co, "W-t021"), lid))
+    assert line_state(cur, lid) == ("archived", "research")
+
+
+@needs_db
+def test_a_request_that_turns_researched_archives_its_open_lines_and_turning_back_reopens_nothing(cur):
+    co = new_company(cur)
+    lid = new_demand(cur, co)
+    done = new_demand(cur, co, status="closed", reason="bought_from_us")
+    cur.execute("update crm_bulk_listings set request_id = (select request_id from crm_bulk_listings where id = %s) where id = %s", (lid, done))
+    request = one(cur, "select request_id from crm_bulk_listings where id = %s", (lid,))[0]
+    cur.execute("update crm_demand_requests set owner = 'Sean' where id = %s", (request,))
+    assert line_state(cur, lid) == ("open", None)
+    cur.execute("update crm_demand_requests set basis = 'inferred', evidence_quote = 'guess' where id = %s", (request,))
+    assert line_state(cur, lid) == ("archived", "research")
+    assert line_state(cur, done) == ("filled", None)       # a real outcome is kept
+    cur.execute("update crm_demand_requests set basis = 'stated' where id = %s", (request,))
+    assert line_state(cur, lid) == ("archived", "research")  # a person reopens
+
+
+@needs_db
+def test_a_research_line_without_a_link_inserts_and_shows_on_the_no_evidence_list(cur):
+    import psycopg2
+    co = new_company(cur)
+    lid = new_demand(cur, co, source_kind="research", source_label="Their website")   # no source_url: the insert still works
+    assert request_of(cur, lid)[:5] == ("researched", "research", None, "archived", "research")
+    _, queue = run_backfill(cur)
+    assert mine(queue, {lid}, "no_evidence") == [lid]
+    # a request written directly is still held to the rule
+    cur.execute("savepoint s")
+    with pytest.raises(psycopg2.errors.CheckViolation):
+        cur.execute("insert into crm_demand_requests (ref, company_id, channel, basis) values ('W-t022', %s, 'research', 'researched')", (co,))
+    cur.execute("rollback to savepoint s")
+
+
+@needs_db
+def test_repeat_is_refused_on_a_line_of_a_researched_request(cur):
+    co = new_company(cur)
+    lid = new_demand(cur, co, source_kind="research", source_url="https://example.com/a")
+    with pytest.raises(SystemExit) as err:
+        bf.apply_decisions(cur, {"repeat": [{"line": lid, "quote": "we take 10 a month", "confirmed_by": "Alex", "confirmed_on": "2026-12-10"}]}, {})
+    assert "researched request" in str(err.value) and "only stated demand" in str(err.value)
+    assert one(cur, "select repeat from crm_bulk_listings where id = %s", (lid,)) == (False,)
+
+
+@needs_db
+def test_a_split_rerun_leaves_line_one_alone(cur):
+    co = new_company(cur)
+    parent = new_demand(cur, co, summary="Leaf and Zoe packs", source_id=f"gmail:{uuid.uuid4().hex}")
+    decisions = {"splits": [{"line": parent, "lines": [
+        {"summary": "Leaf 40 kWh", "makes": ["Nissan"], "models": ["Leaf"], "qty_min": 4, "qty_max": 4, "qty_unit": "packs", "qty_source": "buyer"},
+        {"summary": "Zoe ZE40", "makes": ["Renault"], "models": ["Zoe"], "qty_min": 6, "qty_max": 6, "qty_unit": "packs", "qty_source": "buyer"}]}]}
+    bf.apply_decisions(cur, decisions, {})
+    cur.execute("update crm_bulk_listings set summary = 'Leaf 40 kWh (edited by a person)', qty_max = 5 where id = %s", (parent,))
+    bf.apply_decisions(cur, decisions, {})
+    assert one(cur, "select summary, qty_max from crm_bulk_listings where id = %s", (parent,)) == ("Leaf 40 kWh (edited by a person)", 5)
+
+
+@needs_db
+def test_a_unique_violation_in_the_run_rolls_back_with_a_clear_message(cur, tmp_path, monkeypatch):
+    import argparse
+    import psycopg2
+
+    class Conn:
+        def __init__(self, real): self.real, self.rolled_back = real, False
+        def set_session(self, **kw): pass
+        def cursor(self): return self.real.cursor()
+        def rollback(self): self.rolled_back = True
+
+    def boom(*a, **k):
+        raise psycopg2.errors.UniqueViolation("duplicate key")
+    monkeypatch.setattr(bf, "backfill_lines", boom)
+    conn = Conn(cur.connection)
+    with pytest.raises(SystemExit) as err:
+        bf.run(conn, argparse.Namespace(apply=False, decisions=None), tmp_path)
+    assert conn.rolled_back and "run it again" in str(err.value)
