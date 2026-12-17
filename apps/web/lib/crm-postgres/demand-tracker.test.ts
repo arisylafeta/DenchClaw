@@ -172,6 +172,19 @@ describe.skipIf(!TEST_URL)("demand tracker on the database", () => {
     expect(text).toMatch(/Say a code in Claude/);
   });
 
+  it("asks a standing buyer to re-confirm once their last word is older than demand_reconfirm_after, and not before", async () => {
+    // The rule and the interval live in demand_v.reconfirm_due; the digest only groups it per buyer.
+    const reconfirmLine = async () => (await tracker.demandDigest(new Date("2026-12-07T08:00:00Z"))).split("\n").find((l) => l.startsWith("Ask to re-confirm")) ?? "";
+    await pg.queryPg(`update crm_bulk_listings set repeat = true, repeat_quote = 'every month', repeat_confirmed_on = current_date - 20,
+                        observed_on = current_date - 200, last_confirmed_on = current_date - 200 where id = 'btd_dt_bulk'`);
+    expect(await reconfirmLine()).not.toContain("ELG Battery");
+    await pg.queryPg(`update crm_bulk_listings set repeat_confirmed_on = (current_date - demand_reconfirm_after())::date where id = 'btd_dt_bulk'`);
+    expect(await reconfirmLine()).toMatch(/ELG Battery \(1 line\)/);
+    // the buyer speaks again, so the question goes away
+    await pg.queryPg(`update crm_bulk_listings set repeat_confirmed_on = current_date where id = 'btd_dt_bulk'`);
+    expect(await reconfirmLine()).not.toContain("ELG Battery");
+  });
+
   it("answers null for a want that does not exist", async () => {
     expect(await tracker.checkWant("btd_dt_missing")).toBeNull();
   });

@@ -299,11 +299,11 @@ export async function demandDigest(today = new Date()): Promise<string> {
      where v.demand_status = 'open' and not v.standing and v.legacy_status = 'open'
        and v.asked_on <= current_date - 30 and v.last_offered_on is null and not ${liveDeal("v")}
      order by v.asked_on, v.ref limit 8`);
-  // Standing lines (Repeat, or a standing ask not yet reviewed) are re-confirmed per buyer every 3 months: one question
-  // per buyer, never one per line, and none while an offer to them is live (guardrail 5).
+  // Standing lines (Repeat, or a standing ask not yet reviewed) are re-confirmed per buyer every 3 months (demand_v.reconfirm_due,
+  // which owns the rule and the interval): one question per buyer, never one per line, and none while an offer to them is live (guardrail 5).
   const reconfirm = await queryPg<{ buyer: string | null; lines: number; total: number }>(
     `select min(v.buyer) as buyer, count(*)::int as lines, count(*) over ()::int as total from demand_v v
-     where v.demand_status = 'open' and v.standing and (v.last_confirmed_on is null or v.last_confirmed_on <= current_date - 90)
+     where v.reconfirm_due
        and not exists (select 1 from demand_v w where w.company_id = v.company_id and w.demand_status = 'open' and ${liveDeal("w")})
      group by coalesce(v.company_id, v.person_id, v.id)
      order by min(v.last_confirmed_on) nulls first, min(v.buyer) limit 10`);
