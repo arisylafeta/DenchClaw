@@ -17,6 +17,8 @@ KEY_MAKES = _DATA["keyMakes"]
 GROUP_MAKES = tuple(_DATA["groupMakes"])
 KWH_SNAP = _DATA["kwhSnap"]
 KWH_VARIANTS = {(v["make"], v["model"]): tuple(v["kwh"]) for v in _DATA["kwhVariants"]}
+# (key make, model slug) -> platform name, for models that share one physical pack under different names
+PLATFORM_OF = {tuple(m.split("/")): p["name"] for p in _DATA["platforms"] for m in p["models"]}
 _FROM = "àáâãäåāăąçćčďèéêëēėęěìíîïīįñńňòóôõöøōőťùúûüūůűýÿžźżšśł"
 _TO = "aaaaaaaaacccdeeeeeeeeiiiiiinnnooooooootuuuuuuuyyzzzssl"
 _TABLE = str.maketrans(_FROM, _TO)
@@ -150,22 +152,59 @@ def _text_rows():
 TEXT_ROWS = _text_rows()
 
 
-def text_models(text, makes=()):
-    """Models a free text names: [{make, model, slug}], longest alias first, one per model. An alias counts when its make is
-    named (in `makes` or as a word of the text) or when it carries a digit and one model owns it (model 3, ev6). A bare word
-    (leaf, bolt, volt) needs its make named. Mirrors buyer_interest_text_models() in SQL and wants_conformance._model_hits."""
+def _hints(text, makes=()):
+    """The makes a text names: words of the text, and the `makes` list (a make group names its makes)."""
     words = " " + _spaced(text) + " "
     hints = {make_fold(w) for w in words.split()}
     for value in makes or ():
         hints |= {make_fold(piece) for piece in re.split(r"\s*(?:,|/|&|\band\b)\s*", str(value)) if piece.strip()}
         if re.sub(r"[^a-z]", "", unaccent(str(value))) in ("vwgroup", "volkswagengroup"):
             hints |= {"volkswagen", "audi", "skoda", "seat", "cupra", "porsche"}  # a make group names its makes
+    return words, hints
+
+
+def text_models(text, makes=()):
+    """Models a free text names: [{make, model, slug}], longest alias first, one per model. An alias counts when its make is
+    named (in `makes` or as a word of the text) or when it carries a digit and one model owns it (model 3, ev6). A bare word
+    (leaf, bolt, volt) needs its make named. Mirrors buyer_interest_text_models() in SQL and wants_conformance._model_hits."""
+    words, hints = _hints(text, makes)
     found, seen = [], set()
     for own, display, alias, slug, name, alone in sorted(TEXT_ROWS, key=lambda row: -len(row[2])):
         if (own in hints or alone) and f" {alias} " in words and (own, slug) not in seen:
             seen.add((own, slug))
             found.append({"make": display, "model": name, "slug": slug})
     return found
+
+
+def named_models(text, makes=()):
+    """text_models, minus the hits that are not the buyer naming a model. Each mention is read once, longest alias
+    first: the words of a longer alias belong to it ("Kangoo ZE" is a Kangoo, not also the model ZE), and a bare number
+    is a model only straight after its make ("MG 5", not "5 extra MG ZS EV"). A model stays when one mention survives."""
+    words, hints = _hints(text, makes)
+    claimed, found, seen = [], [], set()
+    for own, display, alias, slug, name, alone in sorted(TEXT_ROWS, key=lambda row: -len(row[2])):
+        if not (own in hints or alone):
+            continue
+        start = words.find(f" {alias} ")
+        while start >= 0:
+            start_word, end = start + 1, start + len(alias) + 1  # the words themselves, not the padding spaces
+            before = words[:start].split()[-1:]
+            bare = bool(re.fullmatch(r"\d{1,2}", alias))  # a short number alone is a quantity until a make says otherwise
+            taken = any(s < end and start_word < e and who != (own, slug) for s, e, who in claimed)
+            if not taken and not (bare and not (before and make_fold(before[0]) == own)):
+                claimed.append((start_word, end, (own, slug)))
+                if (own, slug) not in seen:
+                    seen.add((own, slug))
+                    found.append({"make": display, "model": name, "slug": slug})
+            start = words.find(f" {alias} ", start + 1)
+    return found
+
+
+def pack_family(make, slug):
+    """The name of the physical pack a model carries: its platform when the alias list groups it with others (MEB,
+    E-GMP ...), else the model itself. Two models with the same pack family are one product."""
+    key = canonical_make_slug(make) or make_fold(make)
+    return PLATFORM_OF.get((key, slug), f"{key}/{slug}")
 
 
 # Words a buyer text uses for what it does not want or sells; a make or model after one of them in the same clause is not asked for.

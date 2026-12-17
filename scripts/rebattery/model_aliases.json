@@ -1,6 +1,6 @@
 {
  "version": 1,
- "note": "Canonical model slugs shared by the lot side (productKeyFor) and buyer lines (SQL buyer_interest_model_slug, Python). Normalise the model text (lower case, accents folded, kWh/kW/Ah figures, bracketed asides, years, battery/pack/module words removed, punctuation to single spaces, leading make dropped, trailing trim words long/range/standard/awd/rwd/lr/sr/dual/motor/performance/premium/se dropped). A text that lists models (comma, semicolon or colon) has no model. With a slash the whole text must equal an alias; otherwise it equals an alias or starts with one followed by a space, longest alias first, and an alias that belongs to the line's own make wins. A bare short alias (digits, one or two characters) only applies to its own make. Unknown models keep the folded text. Regenerate the SQL twin with scripts/rebattery/model_aliases.py --sql. Make aliases, brand words and variant words in this file are generated into the SQL and TypeScript twins by model_aliases.py --write; test_model_alias_generation.py fails when they drift. keyMakes maps a make spelling (folded) to the make segment of a model key (FPT Industrial, Iveco and Iveco FPT are fpt; LG Chem is lg). groupMakes (Stellantis, PSA) name no vehicle: with a model of the alias list the key takes that model's own make (Stellantis 500e is Fiat). kwhVariants lists the nominal kWh of common packs per key make and model slug: a kWh in a model key snaps to the nearest variant within kwhSnap kWh (the lower on a tie), else rounds to one decimal.",
+ "note": "Canonical model slugs shared by the lot side (productKeyFor) and buyer lines (SQL buyer_interest_model_slug, Python). Normalise the model text (lower case, accents folded, kWh/kW/Ah figures, bracketed asides, years, battery/pack/module words removed, punctuation to single spaces, leading make dropped, trailing trim words long/range/standard/awd/rwd/lr/sr/dual/motor/performance/premium/se dropped). A text that lists models (comma, semicolon or colon) has no model. With a slash the whole text must equal an alias; otherwise it equals an alias or starts with one followed by a space, longest alias first, and an alias that belongs to the line's own make wins. A bare short alias (digits, one or two characters) only applies to its own make. Unknown models keep the folded text. Regenerate the SQL twin with scripts/rebattery/model_aliases.py --sql. Make aliases, brand words and variant words in this file are generated into the SQL and TypeScript twins by model_aliases.py --write; test_model_alias_generation.py fails when they drift. keyMakes maps a make spelling (folded) to the make segment of a model key (FPT Industrial, Iveco and Iveco FPT are fpt; LG Chem is lg). groupMakes (Stellantis, PSA) name no vehicle: with a model of the alias list the key takes that model's own make (Stellantis 500e is Fiat). kwhVariants lists the nominal kWh of common packs per key make and model slug: a kWh in a model key snaps to the nearest variant within kwhSnap kWh (the lower on a tie), else rounds to one decimal. platforms groups models whose traction packs are the same physical pack under different model names (key make/model slug): a request that names several of one group asks for one product.",
  "models": [
   {
    "make": "Tesla",
@@ -2400,6 +2400,54 @@
    "model": "ebs69",
    "kwh": [
     69.3
+   ]
+  }
+ ],
+ "platforms": [
+  {
+   "name": "meb",
+   "note": "VW MEB: the same module family and pack housings under every model name (an ID.3 58 kWh net pack is the 62 kWh gross pack of an ID.4)",
+   "models": [
+    "volkswagen/id3",
+    "volkswagen/id4",
+    "volkswagen/id5",
+    "volkswagen/idbuzz",
+    "volkswagen/id7",
+    "audi/q4etron",
+    "skoda/enyaq",
+    "skoda/elroq",
+    "cupra/born"
+   ]
+  },
+  {
+   "name": "egmp",
+   "note": "Hyundai Kia E-GMP packs (58, 72.6/77.4, 84 kWh) are shared across these models",
+   "models": [
+    "hyundai/ioniq5",
+    "hyundai/ioniq6",
+    "kia/ev6",
+    "kia/ev9",
+    "genesis/gv60"
+   ]
+  },
+  {
+   "name": "ecmp",
+   "note": "Stellantis eCMP: the 50 kWh pack of the e-208, e-2008, Corsa-e, Mokka-e, e-C4 and DS 3 Crossback E-Tense",
+   "models": [
+    "peugeot/208",
+    "peugeot/2008",
+    "opel/corsa",
+    "opel/mokka",
+    "citroen/c4",
+    "ds/ds3crossback"
+   ]
+  },
+  {
+   "name": "kona-niro",
+   "note": "The 39 and 64 kWh packs of the Kona Electric and the e-Niro are the same pack",
+   "models": [
+    "hyundai/kona",
+    "kia/niro"
    ]
   }
  ]

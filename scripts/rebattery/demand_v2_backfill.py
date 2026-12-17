@@ -159,10 +159,10 @@ def snapshot(cur, skip=()):
 def load_catalogue(cur, report):
     rows = catalogue_rows()
     for r in rows:
-        cur.execute("""insert into crm_product_catalogue (id, make, model_slug, name, aliases, kwh, source)
-                       values (%(id)s, %(make)s, %(model_slug)s, %(name)s, %(aliases)s, %(kwh)s, 'model_aliases')
+        cur.execute("""insert into crm_product_catalogue (id, make, model_slug, name, aliases, kwh, platform, source)
+                       values (%(id)s, %(make)s, %(model_slug)s, %(name)s, %(aliases)s, %(kwh)s, %(platform)s, 'model_aliases')
                        on conflict (id) do update set name = excluded.name, aliases = excluded.aliases,
-                         kwh = excluded.kwh, updated_at = now()
+                         kwh = excluded.kwh, platform = excluded.platform, updated_at = now()
                        where crm_product_catalogue.source = 'model_aliases'""", r)
     report["catalogue_rows"] = len(rows)
     return {r["id"] for r in rows}

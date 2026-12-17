@@ -105,15 +105,25 @@ def _strings(value):
 
 
 def line_models(row):
-    """Models the line names (model_aliases), from spec models/model and the summary."""
+    """Models the line names (model_aliases), from spec models/model and the summary. Each text is read on its own and
+    a number or a short word that only looks like a model is not one (named_models)."""
     spec = row["spec"] or {}
     makes = _strings(spec.get("makes")) + _strings(spec.get("make"))
     texts = _strings(spec.get("models")) + _strings(spec.get("model")) + [row["summary"] or ""]
     found = {}
     for text in texts:
-        for hit in ma.text_models(text, makes):
+        for hit in ma.named_models(text, makes):
             found[(ma.make_fold(hit["make"]), hit["slug"])] = hit
     return list(found.values())
+
+
+def pack_groups(models):
+    """The models grouped by the physical pack they carry (model_aliases platforms), in order of first mention. ID.3,
+    ID.4 and Enyaq are one group: the same pack under three names."""
+    groups = {}
+    for hit in models:
+        groups.setdefault(ma.pack_family(hit["make"], hit["slug"]), []).append(hit)
+    return list(groups.values())
 
 
 def line_kwh(row):
@@ -150,11 +160,11 @@ def catalogue_rows():
     for model in ma._DATA["models"]:
         km = key_make(model["make"])
         rows.append(dict(id=catalogue_id(model["make"], model["slug"]), make=model["make"], model_slug=model["slug"],
-                         name=model["name"], aliases=model["aliases"], kwh=None))
+                         name=model["name"], aliases=model["aliases"], kwh=None, platform=ma.PLATFORM_OF.get((km, model["slug"]))))
         for kwh in variants.get((km, model["slug"]), ()):
             rows.append(dict(id=catalogue_id(model["make"], model["slug"], kwh), make=model["make"],
                              model_slug=model["slug"], name=f"{model['name']} {ma.kwh_text(kwh)} kWh",
-                             aliases=model["aliases"], kwh=kwh))
+                             aliases=model["aliases"], kwh=kwh, platform=ma.PLATFORM_OF.get((km, model["slug"]))))
     return rows
 
 
