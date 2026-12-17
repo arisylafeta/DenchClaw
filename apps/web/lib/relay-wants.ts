@@ -3,7 +3,9 @@ import "server-only";
 // Buyer wants for Alex's Claude chats (relay_wants, relay_want): the Demand page's rows and saved matches, read only.
 // A want is named by its W- code, so "W-7f3a: offer the 62 kWh instead" finds it in one call.
 import { findWant, listWants, savedMatches, type Want, type WantLane } from "./crm-postgres/demand-tracker";
+import { queryPg } from "./postgres";
 import { RelayError } from "./relay";
+import { closePlan, type WantSize } from "./relay-wants-core";
 
 function daysSince(iso: string | null): number | null {
   if (!iso) return null;
@@ -11,11 +13,22 @@ function daysSince(iso: string | null): number | null {
   return Number.isFinite(then) ? Math.max(0, Math.round((Date.now() - then) / 864e5)) : null;
 }
 
+type LineFacts = { size: WantSize; repeat: boolean };
+
+/** Size (Bulk at 400 kWh or EUR 20k, Small, Unknown) and Repeat for each want, from demand_v. */
+async function lineFacts(ids: string[]): Promise<Map<string, LineFacts>> {
+  if (!ids.length) return new Map();
+  const rows = await queryPg<{ id: string; size: WantSize; repeat: boolean }>(
+    "select id, size, repeat from demand_v where id = any($1::text[])", [ids]);
+  return new Map(rows.map((r) => [r.id, { size: r.size, repeat: r.repeat }]));
+}
+
 /** One line per want, the shape the morning list shows. */
-export function wantLine(want: Want) {
+export function wantLine(want: Want, facts?: LineFacts) {
   const days = daysSince(want.waiting_since ?? want.asked_on);
   return {
-    ref: want.ref, lane: want.lane === "one_off" ? "one-off" : "bulk", buyer: want.buyer, email: want.email,
+    ref: want.ref, size: facts?.size ?? "unknown", repeat: facts?.repeat ?? false,
+    lane: want.lane === "one_off" ? "one-off" : "bulk", buyer: want.buyer, email: want.email,
     wants: want.wants, quantity: want.quantity ?? "not stated", budget: want.budget, location: want.location,
     source: want.source, asked_on: want.asked_on, stage: want.stage,
     waiting: want.waiting_on === "them" ? "on them" : days == null ? null : `on us, ${days} day${days === 1 ? "" : "s"}`,
@@ -23,10 +36,12 @@ export function wantLine(want: Want) {
   };
 }
 
-/** Open wants, longest waiting on us first. */
-export async function chatWants(lane: WantLane | "all", limit: number) {
-  const wants = await listWants(lane);
-  const shown = wants.slice(0, limit).map(wantLine);
+/** Open wants, longest waiting on us first; with a size, only wants of that size. */
+export async function chatWants(lane: WantLane | "all", limit: number, size: WantSize | "all" = "all") {
+  const all = await listWants(lane);
+  const facts = await lineFacts(all.map((w) => w.id));
+  const wants = size === "all" ? all : all.filter((w) => (facts.get(w.id)?.size ?? "unknown") === size);
+  const shown = wants.slice(0, limit).map((w) => wantLine(w, facts.get(w.id)));
   return { total: wants.length, waiting_on_us: wants.filter((w) => w.waiting_on === "us").length, wants: shown,
     more: wants.length > shown.length ? `${wants.length - shown.length} more: ask with a higher limit` : null };
 }
@@ -36,12 +51,34 @@ export async function chatWant(ref: string) {
   const want = await findWant(ref);
   if (!want) throw new RelayError(404, `No want ${ref}. Codes look like W-7f3a; relay_wants lists them.`);
   const saved = await savedMatches(want.id);
+  const facts = await lineFacts([want.id]);
   return {
-    want: wantLine(want), owner: want.owner, next_action: want.next_action, last_checked: saved.checked_at,
+    want: wantLine(want, facts.get(want.id)), owner: want.owner, next_action: want.next_action, last_checked: saved.checked_at,
     matches: saved.matches.map((m) => ({
       item: m.label, where: m.detail, why: m.fit, covers: m.covers != null && m.needed ? `${Math.min(m.covers, m.needed)} of ${m.needed}` : m.covers,
       price: m.price ?? "not priced", status: m.status === "gone" ? "no longer found" : m.status,
     })),
     note: "Read only. A fresh check runs when the want is opened on the CRM's Demand page. Never name the seller or its town to the buyer.",
   };
+}
+
+/** Closes a want with its outcome (relay_want_close): filled, or not filled with a reason. dry_run shows the change. */
+export async function closeWant(ref: string, outcome: string, reason: string, short: boolean, dryRun: boolean) {
+  // standing: Repeat, or a standing ask not yet reviewed for Repeat; both close only when the buyer stopped buying
+  const [line] = await queryPg<{ id: string; ref: string | null; buyer: string | null; summary: string; standing: boolean; demand_status: string | null }>(
+    `select id, ref, buyer, summary, standing, demand_status from demand_v where id = $1 or upper(ref) = upper($1)`, [ref.trim()]);
+  if (!line) throw new RelayError(404, `No want ${ref}. Codes look like W-7f3a; relay_wants lists them.`);
+  if (line.demand_status !== "open") throw new RelayError(409, `${line.ref ?? line.id} is already closed (${line.demand_status ?? "no status"}).`);
+  const plan = closePlan(outcome, reason, line.standing, short);
+  if ("error" in plan) throw new RelayError(400, plan.error);
+  const said = plan.demand_status === "filled" ? `filled${plan.filled_short ? ", short of the full quantity" : ""}`
+    : `not filled: ${plan.demand_status_reason?.replace(/_/g, " ")}`;
+  if (dryRun) return { ref: line.ref, buyer: line.buyer, wants: line.summary, would_close: said };
+  const done = await queryPg<{ id: string }>(
+    `update crm_bulk_listings set status = $2, closed_reason = $3, demand_status = $4, demand_status_reason = $5,
+       filled_short = $6, updated_at = now()
+     where id = $1 and kind = 'demand' and demand_status = 'open' returning id`,
+    [line.id, plan.status, plan.closed_reason, plan.demand_status, plan.demand_status_reason, plan.filled_short]);
+  if (!done.length) throw new RelayError(409, `${line.ref ?? line.id} was closed by someone else just now; nothing changed.`);
+  return { ref: line.ref, buyer: line.buyer, wants: line.summary, closed: said };
 }

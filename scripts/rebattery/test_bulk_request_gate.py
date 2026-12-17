@@ -74,8 +74,8 @@ def test_thousands_separators_and_capacity_totals():
 
 
 def test_a_one_sided_kwh_range_counts():
-    ok, _, size = gate.check(req(quantity="one", wants="BESS container", filters={"kwh_min": 300}), MX)
-    assert ok and size["kwh_each"] == 300
+    ok, _, size = gate.check(req(quantity="one", wants="BESS container", filters={"kwh_min": 400}), MX)
+    assert ok and size["kwh_each"] == 400
 
 
 def test_the_threshold_uses_the_unrounded_size():

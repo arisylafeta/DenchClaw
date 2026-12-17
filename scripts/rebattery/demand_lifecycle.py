@@ -73,6 +73,14 @@ def existing_demand(cur, entity, family):
 
 
 def expiry_transition(row, today):
+    """What ageing does to an open want (CRM demand plan, 17 Dec 2026): nothing closes by age alone.
+
+    A repeat line or a standing row never lapses: the buyer is asked to re-confirm every 3 months (Monday digest).
+    An open request stays open until it has an outcome: the Monday digest offers one-click Not filled after 30 days.
+    Only a request we put a question to, that went unanswered for 21 days, closes: Not filled, no reply.
+    """
+    if row.get('repeat') or row['kind'] == 'standing':
+        return None
     if row['status'] == 'qualifying':
         # Entry date explains the wait; only actually sending the question starts expiry.
         asked = row.get('qualify_asked_on') or row.get('qualify_entered_on')
@@ -82,17 +90,7 @@ def expiry_transition(row, today):
         if confirmed is not None and confirmed > asked:
             return None
         if (today - asked).days >= 21:
-            return 'expired' if row['kind'] == 'request' else 'moved_to_profile'
-        return None
-    dates = [d for d in (row.get('observed_on'), row.get('confirmed_on')) if d is not None]
-    if not dates:
-        return None
-    age = (today - max(dates)).days
-    if row['kind'] == 'request':
-        if (row.get('needed_by') and row['needed_by'] < today) or (not row.get('needed_by') and age > 90):
             return 'expired'
-    elif age >= 60:
-        return 'qualifying'
     return None
 
 
@@ -488,7 +486,10 @@ def merge_profile(cur, row, basis='stated'):
 
 def expire_demand(cur, today=None):
     today = today or dt.date.today()
-    cur.execute("""select * from crm_bulk_demand where status in ('open', 'qualifying') for update""")
+    # repeat is a demand v2 field (migration 143); read through jsonb so the job also runs before it is applied
+    cur.execute("""select d.*, coalesce((to_jsonb(l)->>'repeat')::boolean, false) as repeat
+                   from crm_bulk_demand d join crm_bulk_listings l on l.id = d.id
+                   where d.status in ('open', 'qualifying') for update of l""")
     changes = []
     for row in cur.fetchall():
         action = expiry_transition(row, today)
@@ -519,5 +520,12 @@ def expire_demand(cur, today=None):
             cur.execute("""update crm_bulk_demand set status = 'closed', closed_reason = %s,
               moved_to = %s, updated_at = now() where id = %s""",
               (action, 'company_profile' if action == 'moved_to_profile' else None, row['id']))
+            if action == 'expired':
+                # the question went unanswered: say so on the v2 status (migration 143), where it exists
+                cur.execute("""select 1 from information_schema.columns
+                               where table_name = 'crm_bulk_listings' and column_name = 'demand_status'""")
+                if cur.fetchone():
+                    cur.execute("""update crm_bulk_listings set demand_status = 'not_filled', demand_status_reason = 'no_reply'
+                                   where id = %s""", (row['id'],))
         changes.append({'id': row['id'], 'action': action})
     return changes

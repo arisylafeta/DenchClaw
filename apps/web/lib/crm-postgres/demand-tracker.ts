@@ -290,6 +290,20 @@ export async function demandDigest(today = new Date()): Promise<string> {
        and m.first_seen > (select min(first_seen) from crm_demand_matches f where f.demand_id = m.demand_id) + interval '1 hour'
      order by l.ref`);
   const unmatched = wants.filter((w) => w.checked_at && w.matches.live === 0);
+  // Closing needs an outcome: open requests 30 days old with nothing offered (no saved offer, no live deal) are put to
+  // a person as one-word closes.
+  const stale = await queryPg<{ ref: string | null; buyer: string | null; summary: string }>(
+    `select v.ref, v.buyer, v.summary from demand_v v
+     where v.demand_status = 'open' and not v.standing and v.asked_on <= current_date - 30 and v.last_offered_on is null
+       and not exists (select 1 from crm_bulk_offers o where o.role = 'counterparty' and v.id in (o.bulk_listing_id, o.counterpart_id)
+         and o.stage in ('offered', 'negotiating', 'contract_out', 'signed', 'invoiced', 'paid', 'complete'))
+     order by v.asked_on limit 8`);
+  // Standing lines (Repeat, or a standing ask not yet reviewed) are re-confirmed per buyer every 3 months: one question
+  // per buyer, never one per line.
+  const reconfirm = await queryPg<{ buyer: string | null; lines: number; oldest: string }>(
+    `select buyer, count(*)::int as lines, to_char(min(last_confirmed_on), 'YYYY-MM-DD') as oldest from demand_v
+     where demand_status = 'open' and standing and (last_confirmed_on is null or last_confirmed_on <= current_date - 90)
+     group by buyer order by min(last_confirmed_on) nulls first limit 10`);
   const lines: string[] = [`Demand, week to ${today.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "Europe/London" })}`];
   if (waiting.length) {
     const oldest = waiting[0];
@@ -301,6 +315,8 @@ export async function demandDigest(today = new Date()): Promise<string> {
   lines.push(`This week: ${fresh} new, ${closed?.won ?? 0} won, ${lost}. Open with an offer out: ${quoted}.`);
   if (matched.length) lines.push(`New stock matched ${matched.length} open want${matched.length === 1 ? "" : "s"}: ${matched.slice(0, 8).map((m) => m.ref).join(", ")}.`);
   if (unmatched.length) lines.push(`No match yet (${unmatched.length}): ${unmatched.slice(0, 5).map((w) => `${w.ref} ${w.wants.slice(0, 40)}`).join("; ")}.`);
+  if (stale.length) lines.push(`Open 30+ days, nothing offered (${stale.length}): ${stale.map((w) => `${w.ref} ${(w.buyer ?? "").slice(0, 30)}`).join("; ")}. Close any in Claude: "W-xxxx not filled: no supply".`);
+  if (reconfirm.length) lines.push(`Ask to re-confirm (standing buyers, 3 months since): ${reconfirm.map((b) => `${b.buyer ?? "a buyer"} (${b.lines} line${b.lines === 1 ? "" : "s"})`).join("; ")}.`);
   lines.push("Say a code in Claude to work on any of these.");
   return lines.join("\n");
 }

@@ -23,6 +23,7 @@ import { sendAtProblem } from "./relay-send-time";
 import { callSlots } from "./relay-slots-core";
 import { chatInbox, chatPerson } from "./relay-chat";
 import { chatWant, chatWants } from "./relay-wants";
+import { isWantSize } from "./relay-wants-core";
 import { listFiles } from "./relay-files";
 import { chatVoice } from "./relay-chat-voice";
 import { plainEmail, signOffFor } from "./relay-chat-voice-core";
@@ -167,7 +168,8 @@ export async function chatTool(tool: ChatTool, raw: unknown): Promise<string> {
     case "relay_wants": {
       const lane = a.lane === "one_off" || a.lane === "bulk" ? a.lane : "all";
       const limit = typeof a.limit === "number" && a.limit >= 1 ? Math.min(Math.round(a.limit), 60) : 25;
-      return JSON.stringify(await chatWants(lane, limit));
+      const size = isWantSize(a.size) ? a.size : "all";
+      return JSON.stringify(await chatWants(lane, limit, size));
     }
     case "relay_want": {
       const ref = str(a, "ref");
