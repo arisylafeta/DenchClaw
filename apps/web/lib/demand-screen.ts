@@ -5,6 +5,10 @@ export type DemandView = "open" | "repeat" | "history";
 export type LineSize = "bulk" | "small" | "unknown";
 export type LineStatus = "open" | "filled" | "not_filled";
 export const OWNERS = ["Alex", "Ari", "Sean"] as const;
+/** The full sign-in address of each owner (the same three as ALLOWED_EMAILS in lib/auth.ts, which a page cannot import). */
+export const OWNER_EMAILS: Record<string, (typeof OWNERS)[number]> = {
+  "alex@rebattery.io": "Alex", "ari@rebattery.io": "Ari", "sean@rebattery.io": "Sean",
+};
 
 export type DemandLine = {
   id: string;
@@ -99,14 +103,22 @@ export function outcomeLabel(line: Pick<DemandLine, "status" | "filled_short">):
   return line.status === "not_filled" ? "Not filled" : "Open";
 }
 
-/** One date format on every demand screen: "12 Nov" this year, "11 Nov 2025" any other year. */
+/** The calendar day in London ("2026-12-06"), whatever the machine's own zone: just after midnight in BST is still yesterday in UTC. */
+export function londonDay(now = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+}
+
+/** One date format on every demand screen: "12 Nov" this year (London's year), "11 Nov 2025" any other year. Impossible dates give "". */
 export function formatDay(iso: string | null | undefined, today = new Date()): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso ?? "");
   if (!m) return "";
-  const month = MONTHS[Number(m[2]) - 1];
+  const [year, monthNo, dayNo] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const month = MONTHS[monthNo - 1];
   if (!month) return "";
-  const day = `${Number(m[3])} ${month}`;
-  return Number(m[1]) === today.getUTCFullYear() ? day : `${day} ${m[1]}`;
+  // Date rolls 31 Feb over to March, so a date that does not survive the round trip does not exist.
+  if (new Date(Date.UTC(year, monthNo - 1, dayNo)).getUTCDate() !== dayNo) return "";
+  const day = `${dayNo} ${month}`;
+  return year === Number(londonDay(today).slice(0, 4)) ? day : `${day} ${m[1]}`;
 }
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -198,11 +210,17 @@ export function matchesQuery(line: DemandLine, query: string): boolean {
   return words.every((w) => hay.includes(w));
 }
 
-/** The owner a signed-in address stands for, when it is one of the three. */
+/** The owner a signed-in address stands for: the full address must be one of the three, so alex@othercompany.com is nobody. */
 export function ownerFromEmail(email: string | null | undefined): (typeof OWNERS)[number] | null {
-  const name = (email ?? "").split("@")[0].toLowerCase();
-  return OWNERS.find((o) => o.toLowerCase() === name) ?? null;
+  return OWNER_EMAILS[(email ?? "").trim().toLowerCase()] ?? null;
 }
+
+/** Open and Repeat are a person's work lists, so they start on the signed-in person. History is searched, and most closed lines have no owner, so it starts on everyone. */
+export function defaultOwner(view: DemandView, me: string | null): string {
+  return view === "history" ? "all" : me ?? "all";
+}
+
+export type DemandViews = Record<DemandView, DemandLine[]>;
 
 export type CompanyStrip = {
   persona: string | null;

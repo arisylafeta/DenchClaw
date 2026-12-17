@@ -6,7 +6,7 @@ import css from "./demand.module.css";
 import type { MatchCheck, SavedMatch, Want } from "@/lib/crm-postgres/demand-tracker";
 import { SourceNote } from "./source-note";
 import {
-  PERSONA_LABEL, REPEAT_UNCONFIRMED, SIZE_LABEL, confirmedState, filterLines, formatDay, groupByRequest, headerParts, matchesQuery, outcomeLabel, quantityLabel, reasonLabel,
+  PERSONA_LABEL, REPEAT_UNCONFIRMED, SIZE_LABEL, confirmedState, defaultOwner, filterLines, formatDay, groupByRequest, headerParts, londonDay, matchesQuery, outcomeLabel, quantityLabel, reasonLabel,
   sortGroups, type DemandLine, type DemandView as View, type RequestGroup,
 } from "@/lib/demand-screen";
 
@@ -24,7 +24,7 @@ const COLUMNS: Record<View, number> = { open: 8, repeat: 8, history: 7 };
 export function daysSince(iso: string | null, today = new Date()): number | null {
   if (!iso) return null;
   const then = Date.parse(`${iso.slice(0, 10)}T00:00:00Z`);
-  const now = Date.parse(`${today.toISOString().slice(0, 10)}T00:00:00Z`);
+  const now = Date.parse(`${londonDay(today)}T00:00:00Z`);
   return Number.isFinite(then) ? Math.max(0, Math.round((now - then) / 864e5)) : null;
 }
 
@@ -94,16 +94,16 @@ export function DemandView() {
   const [copied, setCopied] = useState<string | null>(null);
   const active = useRef<string | null>(null);
 
-  const load = useCallback(async () => {
+  // The first load takes all three views in one call. After a match check only the checked line's view is read again.
+  const load = useCallback(async (only?: View) => {
     try {
-      const results = await Promise.all((["open", "repeat", "history"] as View[]).map(async (v) => {
-        const res = await fetch(`/api/demand?view=${v}`, { cache: "no-store" });
-        const body = await res.json() as { lines?: DemandLine[]; me?: string | null; error?: string };
-        if (!res.ok || !body.lines) throw new Error(body.error ?? "Could not load demand.");
-        return [v, body] as const;
-      }));
-      setData(Object.fromEntries(results.map(([v, body]) => [v, body.lines])));
-      setMe(results[0][1].me ?? null);
+      const res = await fetch(`/api/demand?view=${only ?? "all"}`, { cache: "no-store" });
+      const body = await res.json() as Partial<Record<View, DemandLine[]>> & { lines?: DemandLine[]; me?: string | null; error?: string };
+      if (!res.ok) throw new Error(body.error ?? "Could not load demand.");
+      const fresh = only ? { [only]: body.lines } : { open: body.open, repeat: body.repeat, history: body.history };
+      if (Object.values(fresh).some((lines) => !lines)) throw new Error("Could not load demand.");
+      setData((prev) => ({ ...prev, ...fresh }));
+      setMe(body.me ?? null);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load demand.");
@@ -134,7 +134,7 @@ export function DemandView() {
       const body = await res.json() as MatchCheck & { error?: string };
       if (!res.ok) throw new Error(body.error ?? "The check failed.");
       set({ phase: "done", data: body });
-      if (active.current === line.id) void load();
+      if (active.current === line.id) void load(line.standing ? "repeat" : "open");
     } catch (err) {
       set({ phase: "done", error: err instanceof Error ? err.message : "The check failed. Try again." });
     }
@@ -146,14 +146,16 @@ export function DemandView() {
     catch { window.prompt?.("Copy this into Claude", text); }
   }, []);
 
-  const ownerNow = owner ?? me ?? ALL;
-  // One rule for every number on the page: the owner, persona, size and search filters apply to all three views, so a
-  // tab count is what the table shows when you open it, and the cards count the same open lines.
+  // Each tab counts what its own table shows: the owner filter starts on me for Open and Repeat and on everyone for
+  // History (most closed lines have no owner), and a person's pick applies to every tab. Persona, size and search apply
+  // to all three, so a count is what you see when you open that tab, and the cards count the open lines.
+  const ownerFor = (v: View) => owner ?? defaultOwner(v, me);
+  const ownerNow = ownerFor(view);
   const visible = useMemo(() => {
-    const through = (lines: DemandLine[] | undefined) =>
-      filterLines(lines ?? [], { owner: ownerNow, persona, size }).filter((l) => matchesQuery(l, query));
-    return { open: through(data.open), repeat: through(data.repeat), history: through(data.history) };
-  }, [data, ownerNow, persona, size, query]);
+    const through = (v: View) =>
+      filterLines(data[v] ?? [], { owner: owner ?? defaultOwner(v, me), persona, size }).filter((l) => matchesQuery(l, query));
+    return { open: through("open"), repeat: through("repeat"), history: through("history") };
+  }, [data, owner, me, persona, size, query]);
   const personas = useMemo(
     () => [...new Set([...(data.open ?? []), ...(data.repeat ?? []), ...(data.history ?? [])].map((l) => l.persona ?? "none"))].sort(), [data]);
 

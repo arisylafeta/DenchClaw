@@ -84,8 +84,8 @@ export type WantRow = {
 // request" never counts as an answer.
 export const WANTS_FILTER = "l.kind = 'demand' and l.status in ('open', 'qualifying') and ($1::text = 'all' or coalesce(l.lane, 'bulk') = $1)";
 
-/** The wants query over the rows `filter` keeps (a condition on `l`), with extra select terms and joins for callers that add to it. */
-export function wantsSql(filter: string, extraSelect = "", extraJoin = ""): string {
+/** The wants query over the rows `filter` keeps (a condition on `l`), with extra select terms and joins for callers that add to it. `mail` false skips the mail pass (waiting-on-us is then guessed, so callers that skip it must not show it). */
+export function wantsSql(filter: string, extraSelect = "", extraJoin = "", mail = true): string {
   return `
   with open_wants as (
     select l.*, lower(coalesce(nullif(trim(l.email), ''), p.email)) as reach
@@ -95,12 +95,12 @@ export function wantsSql(filter: string, extraSelect = "", extraJoin = ""): stri
     select lower(e) as email, max(m.sent_at) as last_reply
     from mail_message m cross join lateral unnest(m.to_emails) e
     where m.direction = 'outbound' and m.sent_at is not null
-      and lower(e) in (select reach from open_wants where reach is not null)
+      and lower(e) in (select reach from open_wants where reach is not null and ${mail})
     group by 1
   ), heard as (
     select lower(m.from_email) as email, max(coalesce(m.sent_at, m.created_at)) as last_heard
     from mail_message m
-    where m.direction = 'inbound' and lower(m.from_email) in (select reach from open_wants where reach is not null)
+    where m.direction = 'inbound' and lower(m.from_email) in (select reach from open_wants where reach is not null and ${mail})
     group by 1
   )
   select w.id, w.ref, w.lane, w.party, coalesce(w.email, w.reach) as email, w.summary, w.quantity, w.location, w.source_label, w.source_kind,

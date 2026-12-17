@@ -17,6 +17,14 @@ describe("demand page labels", () => {
     expect(daysSince(null, today)).toBeNull();
   });
 
+  it("counts days by London's calendar day, not UTC's", () => {
+    // 23:30 UTC on 5 Jun is 00:30 on 6 Jun in London (BST): the 5th is one day ago, not today.
+    expect(daysSince("2026-06-05", new Date("2026-06-05T23:30:00Z"))).toBe(1);
+    // In winter (GMT) London and UTC agree.
+    expect(daysSince("2026-12-05", new Date("2026-12-05T23:30:00Z"))).toBe(0);
+    expect(daysSince("2026-12-31", new Date("2027-01-01T00:30:00Z"))).toBe(1);
+  });
+
   it("shows a wait on us in days, late from one day, and an answered want as on them", () => {
     expect(waitingLabel(want({}), today)).toEqual({ text: "10 d", late: true });
     expect(waitingLabel(want({ waiting_since: "2026-12-06" }), today)).toEqual({ text: "today", late: false });
@@ -45,7 +53,8 @@ const line = (patch: Partial<DemandLine>): DemandLine => ({
 
 function serve(views: Partial<Record<"open" | "repeat" | "history", DemandLine[]>>, me: string | null = "Sean") {
   const fetchMock = vi.fn(async (url: string) => {
-    const view = /view=(\w+)/.exec(url)?.[1] as "open" | "repeat" | "history" | undefined;
+    const view = /view=(\w+)/.exec(url)?.[1] as "all" | "open" | "repeat" | "history" | undefined;
+    if (view === "all") return new Response(JSON.stringify({ open: views.open ?? [], repeat: views.repeat ?? [], history: views.history ?? [], me }), { status: 200 });
     if (view) return new Response(JSON.stringify({ lines: views[view] ?? [], me }), { status: 200 });
     return new Response(JSON.stringify({ matches: [], checked_at: null, found: 0, added: 0, gone: 0 }), { status: 200 });
   });
@@ -179,7 +188,8 @@ describe("Demand page views", () => {
     const tab = (name: RegExp) => screen.getByRole("button", { name }).textContent;
     expect(tab(/^Open/)).toBe("Open 2");
     expect(tab(/^Repeat/)).toBe("Repeat 1");
-    expect(tab(/^History/)).toBe("History 0");
+    // History starts on everyone, so Alex's closed line counts even though the owner filter is Sean on the other tabs.
+    expect(tab(/^History/)).toBe("History 1");
     expect(screen.getByText("open lines").previousSibling?.textContent).toBe("2");
     await userEvent.selectOptions(screen.getByLabelText("Size"), "bulk");
     expect(tab(/^Open/)).toBe("Open 1");
@@ -190,6 +200,34 @@ describe("Demand page views", () => {
     await userEvent.type(screen.getByPlaceholderText("Code, buyer or battery"), "Rep");
     expect(tab(/^Open/)).toBe("Open 0");
     expect(tab(/^Repeat/)).toBe("Repeat 2");
+  });
+
+  it("History starts on all owners so ownerless closed lines show; a picked owner then applies to every tab", async () => {
+    serve({
+      open: [line({ id: "a", buyer: "Sean A", owner: "Sean" })],
+      history: [line({ id: "h1", request_id: "r2", buyer: "Nobody Owns", owner: null, status: "filled" }),
+        line({ id: "h2", request_id: "r3", buyer: "Alex Closed", owner: "Alex", status: "not_filled" })],
+    }, "Sean");
+    render(<DemandView />);
+    await screen.findByText("Sean A");
+    expect((screen.getByLabelText("Owner") as HTMLSelectElement).value).toBe("Sean");
+    await userEvent.click(screen.getByRole("button", { name: /History/ }));
+    expect((screen.getByLabelText("Owner") as HTMLSelectElement).value).toBe("all");
+    expect(screen.getByText("Nobody Owns")).toBeTruthy();
+    expect(screen.getByText("Alex Closed")).toBeTruthy();
+    await userEvent.selectOptions(screen.getByLabelText("Owner"), "Alex");
+    expect(screen.queryByText("Nobody Owns")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /Open/ }));
+    expect(screen.queryByText("Sean A")).toBeNull();
+  });
+
+  it("loads all three views in one request, and re-reads only the checked line's view afterwards", async () => {
+    const fetchMock = serve({ open: [line({ id: "a", owner: "Sean" })], repeat: [line({ id: "r", request_id: "r9", owner: "Sean", standing: true, repeat: true })] });
+    render(<DemandView />);
+    await userEvent.click(await screen.findByText("Buyer One"));
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Open/ })).toBeTruthy());
+    const demandCalls = () => (fetchMock.mock.calls as unknown[][]).map(([u]) => String(u)).filter((u) => u.startsWith("/api/demand?"));
+    await waitFor(() => expect(demandCalls()).toEqual(["/api/demand?view=all", "/api/demand?view=open"]));
   });
 
   it("keeps an email-address buyer on one line with the full value in the title", async () => {

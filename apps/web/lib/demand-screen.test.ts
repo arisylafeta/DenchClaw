@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  confirmedState, filterLines, formatDay, groupByRequest, lacksSource, matchesQuery, outcomeLabel, ownerFromEmail, quantityLabel, reasonLabel,
+  confirmedState, filterLines, formatDay, groupByRequest, lacksSource, matchesQuery, outcomeLabel, ownerFromEmail, defaultOwner, londonDay, quantityLabel, reasonLabel,
   sortGroups, sourceText, splitForCompany, type DemandLine,
 } from "./demand-screen";
 
@@ -62,6 +62,13 @@ describe("filters and search", () => {
     expect(ownerFromEmail("Sean@rebattery.io")).toBe("Sean");
     expect(ownerFromEmail("mailvin-agent@rebattery.io")).toBeNull();
     expect(ownerFromEmail(null)).toBeNull();
+    expect(ownerFromEmail(" ALEX@rebattery.io ")).toBe("Alex");
+  });
+
+  it("matches the whole address, not just the part before the @", () => {
+    expect(ownerFromEmail("alex@othercompany.com")).toBeNull();
+    expect(ownerFromEmail("sean@rebattery.io.evil.com")).toBeNull();
+    expect(ownerFromEmail("ari@rebattery.co")).toBeNull();
   });
 });
 
@@ -136,5 +143,39 @@ describe("company split", () => {
     expect(split.open.map((g) => g.lines[0].id)).toEqual(["o"]);
     expect(split.repeat.map((l) => l.id)).toEqual(["r"]);
     expect(split.history).toBe(2);
+  });
+});
+
+describe("owner defaults", () => {
+  it("starts Open and Repeat on the signed-in person and History on everyone", () => {
+    expect(defaultOwner("open", "Sean")).toBe("Sean");
+    expect(defaultOwner("repeat", "Ari")).toBe("Ari");
+    expect(defaultOwner("history", "Sean")).toBe("all");
+    expect(defaultOwner("open", null)).toBe("all");
+  });
+});
+
+describe("London dates", () => {
+  it("rejects dates that do not exist", () => {
+    expect(formatDay("2025-02-31")).toBe("");
+    expect(formatDay("2025-13-01")).toBe("");
+    expect(formatDay("2025-04-31")).toBe("");
+    expect(formatDay("2025-00-10")).toBe("");
+    expect(formatDay("2025-06-00")).toBe("");
+    expect(formatDay("2024-02-29", new Date("2024-06-01T12:00:00Z"))).toBe("29 Feb");
+    expect(formatDay("2025-02-29")).toBe("");
+  });
+
+  it("takes London's calendar day for today", () => {
+    expect(londonDay(new Date("2026-06-05T23:30:00Z"))).toBe("2026-06-06");
+    expect(londonDay(new Date("2026-12-05T23:30:00Z"))).toBe("2026-12-05");
+    expect(londonDay(new Date("2026-03-29T00:30:00Z"))).toBe("2026-03-29");
+  });
+
+  it("compares the year in London: just after New Year there but still the old year in UTC", () => {
+    // 31 Dec 23:30 UTC is still 31 Dec in London in winter (GMT), so no year change.
+    expect(formatDay("2026-03-04", new Date("2026-12-31T23:30:00Z"))).toBe("4 Mar");
+    expect(formatDay("2026-03-04", new Date("2027-01-01T00:30:00Z"))).toBe("4 Mar 2026");
+    expect(formatDay("2027-03-04", new Date("2027-01-01T00:30:00Z"))).toBe("4 Mar");
   });
 });

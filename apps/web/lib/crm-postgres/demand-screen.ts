@@ -3,7 +3,7 @@ import "server-only";
 // Demand v2 on screen: product lines from demand_v, with the waiting-on-us state the Demand page already worked out
 // (mail, one pass), grouped by request in the page. Read only: nothing here writes.
 import { queryPg } from "../postgres";
-import type { CompanyStrip, DemandLine, DemandView, LineSize, LineStatus } from "../demand-screen";
+import type { CompanyStrip, DemandLine, DemandView, DemandViews, LineSize, LineStatus } from "../demand-screen";
 import { budgetLabel, toWant, wantsSql, type WantRow } from "./demand-tracker";
 
 type LineRow = WantRow & {
@@ -58,16 +58,29 @@ export function toLine(row: LineRow): DemandLine {
   };
 }
 
-const STATUSES: Record<DemandView, string[]> = { open: ["open"], repeat: ["open"], history: ["filled", "not_filled"] };
+const STANDING = "l.id in (select id from demand_v where standing)";
+// Open is where waiting-on-us shows, so only Open pays for the mail pass. Repeat and History do not read it.
+const VIEW_SQL: Record<DemandView, { filter: string; mail: boolean }> = {
+  open: { filter: `l.kind = 'demand' and l.demand_status = 'open' and not (${STANDING})`, mail: true },
+  repeat: { filter: `l.kind = 'demand' and l.demand_status = 'open' and ${STANDING}`, mail: false },
+  history: { filter: "l.kind = 'demand' and l.demand_status in ('filled', 'not_filled')", mail: false },
+};
 
 /** Lines for one view. Archived rows never appear. Open leaves out standing lines; Repeat is only standing ones. */
 export async function listDemandLines(view: DemandView): Promise<DemandLine[]> {
-  const rows = await queryPg<LineRow>(
-    wantsSql("l.kind = 'demand' and l.demand_status = any($1::text[])", BASE_SELECT, EXTRA_JOIN), [STATUSES[view]]);
-  const lines = rows.map(toLine);
-  if (view === "open") return lines.filter((l) => !l.standing);
-  if (view === "repeat") return lines.filter((l) => l.standing).sort((a, b) => (a.buyer ?? "").localeCompare(b.buyer ?? ""));
-  return lines.sort((a, b) => (b.closed_on ?? "").localeCompare(a.closed_on ?? ""));
+  const { filter, mail } = VIEW_SQL[view];
+  const rows = await queryPg<LineRow>(wantsSql(filter, BASE_SELECT, EXTRA_JOIN, mail));
+  // Without the mail pass toWant would call every line "waiting on us"; say nothing instead.
+  const lines = rows.map(toLine).map((l) => (mail ? l : { ...l, waiting_on: null, waiting_since: null }));
+  if (view === "repeat") return lines.sort((a, b) => (a.buyer ?? "").localeCompare(b.buyer ?? ""));
+  if (view === "history") return lines.sort((a, b) => (b.closed_on ?? "").localeCompare(a.closed_on ?? ""));
+  return lines;
+}
+
+/** All three views in one call, for the page's first load. */
+export async function listAllDemandLines(): Promise<DemandViews> {
+  const [open, repeat, history] = await Promise.all([listDemandLines("open"), listDemandLines("repeat"), listDemandLines("history")]);
+  return { open, repeat, history };
 }
 
 /** Every non-archived line of one company, for its page. */

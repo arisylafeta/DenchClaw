@@ -56,6 +56,17 @@ describe.skipIf(!TEST_URL)("demand screen reads on the database", () => {
     expect(line.search).toBeTypeOf("string");
   });
 
+  it("returns all three views in one call, with the mail pass only on Open lines", async () => {
+    const all = await screen.listAllDemandLines();
+    expect(ids(all.open)).toEqual(["btd_ds_open"]);
+    expect(ids(all.repeat)).toEqual(["btd_ds_stand"]);
+    expect(ids(all.history)).toEqual(["btd_ds_done"]);
+    // Repeat and History do not read waiting-on state, so they carry none rather than a guess from skipped mail
+    expect(all.repeat.find((l) => l.id === "btd_ds_stand")).toMatchObject({ waiting_on: null, waiting_since: null });
+    expect(all.history.find((l) => l.id === "btd_ds_done")).toMatchObject({ waiting_on: null, waiting_since: null });
+    expect(all.open.find((l) => l.id === "btd_ds_open")?.waiting_on).toBe("us");
+  });
+
   it("reads a company's lines without archived ones, and its strip from company_summary_v", async () => {
     expect(ids(await screen.companyDemandLines("co_ds_1"))).toEqual(["btd_ds_done", "btd_ds_open", "btd_ds_stand"]);
     const strip = await screen.companyStrip("co_ds_1");
