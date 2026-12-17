@@ -635,7 +635,7 @@ select c.id, c.name, c.country, c.account_state, c.roles as types, c.persona, c.
   coalesce(d.deals_paid, 0) as deals_paid,
   (cj.j->>'deal_value_eur')::numeric as deal_value_eur, (cj.j->>'deal_value_gbp')::numeric as deal_value_gbp
 from crm_companies c
-cross join lateral (select to_jsonb(c) as j) cj
+cross join lateral (select to_jsonb(c) as j offset 0) cj  -- offset 0 keeps the planner from pasting it back in per column
 left join lines l on l.company_id = c.id
 left join deals d on d.company_id = c.id;
 
