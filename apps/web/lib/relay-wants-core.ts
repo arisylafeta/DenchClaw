@@ -28,17 +28,18 @@ const LEGACY_REASON: Record<NotFilledReason, string> = {
 
 const words = (v: string) => v.trim().toLowerCase().replace(/[\s-]+/g, "_");
 
-/** The change closing a want makes, or an error in plain words. A repeat line is standing demand: it never closes as
- * filled (each deal is a fill on it) and closes as not filled only when the buyer stopped buying. */
-export function closePlan(outcome: string, reason: string, repeat: boolean, short = false): ClosePlan | { error: string } {
+/** The change closing a want makes, or an error in plain words. Standing demand (a Repeat line, or a standing ask not
+ * yet reviewed for Repeat) never closes as filled (each deal is a fill on it) and closes as not filled only when the
+ * buyer stopped buying. */
+export function closePlan(outcome: string, reason: string, standing: boolean, short = false): ClosePlan | { error: string } {
   const out = words(outcome);
   if (out === "filled") {
-    if (repeat) return { error: "A repeat line stays open: each deal is a fill on it. Close it only if they stopped buying (not_filled, stopped_buying)." };
+    if (standing) return { error: "A repeat or standing line stays open: each deal is a fill on it. Close it only if they stopped buying (not_filled, stopped_buying)." };
     return { status: "closed", closed_reason: "bought_from_us", demand_status: "filled", demand_status_reason: null, filled_short: short };
   }
   if (out !== "not_filled") return { error: "outcome is filled or not_filled." };
   const why = words(reason) as NotFilledReason;
   if (!NOT_FILLED_REASONS.includes(why)) return { error: `reason is one of: ${NOT_FILLED_REASONS.join(", ")}.` };
-  if (repeat && why !== "stopped_buying") return { error: "A repeat line closes only when the buyer stopped buying (reason stopped_buying)." };
+  if (standing && why !== "stopped_buying") return { error: "A repeat or standing line closes only when the buyer stopped buying (reason stopped_buying)." };
   return { status: "closed", closed_reason: LEGACY_REASON[why], demand_status: "not_filled", demand_status_reason: why, filled_short: false };
 }

@@ -64,19 +64,21 @@ export async function chatWant(ref: string) {
 
 /** Closes a want with its outcome (relay_want_close): filled, or not filled with a reason. dry_run shows the change. */
 export async function closeWant(ref: string, outcome: string, reason: string, short: boolean, dryRun: boolean) {
-  const [line] = await queryPg<{ id: string; ref: string | null; buyer: string | null; summary: string; repeat: boolean; demand_status: string | null }>(
-    `select id, ref, buyer, summary, repeat, demand_status from demand_v where id = $1 or upper(ref) = upper($1)`, [ref.trim()]);
+  // standing: Repeat, or a standing ask not yet reviewed for Repeat; both close only when the buyer stopped buying
+  const [line] = await queryPg<{ id: string; ref: string | null; buyer: string | null; summary: string; standing: boolean; demand_status: string | null }>(
+    `select id, ref, buyer, summary, standing, demand_status from demand_v where id = $1 or upper(ref) = upper($1)`, [ref.trim()]);
   if (!line) throw new RelayError(404, `No want ${ref}. Codes look like W-7f3a; relay_wants lists them.`);
   if (line.demand_status !== "open") throw new RelayError(409, `${line.ref ?? line.id} is already closed (${line.demand_status ?? "no status"}).`);
-  const plan = closePlan(outcome, reason, line.repeat, short);
+  const plan = closePlan(outcome, reason, line.standing, short);
   if ("error" in plan) throw new RelayError(400, plan.error);
   const said = plan.demand_status === "filled" ? `filled${plan.filled_short ? ", short of the full quantity" : ""}`
     : `not filled: ${plan.demand_status_reason?.replace(/_/g, " ")}`;
   if (dryRun) return { ref: line.ref, buyer: line.buyer, wants: line.summary, would_close: said };
-  await queryPg(
+  const done = await queryPg<{ id: string }>(
     `update crm_bulk_listings set status = $2, closed_reason = $3, demand_status = $4, demand_status_reason = $5,
        filled_short = $6, updated_at = now()
-     where id = $1 and kind = 'demand' and demand_status = 'open'`,
+     where id = $1 and kind = 'demand' and demand_status = 'open' returning id`,
     [line.id, plan.status, plan.closed_reason, plan.demand_status, plan.demand_status_reason, plan.filled_short]);
+  if (!done.length) throw new RelayError(409, `${line.ref ?? line.id} was closed by someone else just now; nothing changed.`);
   return { ref: line.ref, buyer: line.buyer, wants: line.summary, closed: said };
 }
