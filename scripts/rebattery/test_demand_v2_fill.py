@@ -132,3 +132,68 @@ def test_paid_then_complete_counts_the_deal_once(cur):
     assert state(cur, lid) == ("open", None, "open")
     cur.execute("select filled_qty, deals_paid from demand_v where id = %s", (lid,))
     assert cur.fetchone() == (6, 1)
+
+
+# Expiry job: only a request whose question went unanswered 21 days closes, as Not filled (no reply) ------------------
+
+@pytest.fixture
+def dict_cur():
+    import psycopg2
+    import psycopg2.extras
+    conn = psycopg2.connect(DB)
+    cursor = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+    cursor.execute("insert into crm_companies (id, name) values ('exp_co', 'Expiry test buyer')")
+    yield cursor
+    conn.rollback()
+    conn.close()
+
+
+def asked_line(cur, status="qualifying", asked=None, confirmed=None, intent="request", repeat=False):
+    lid = f"exp_{uuid.uuid4().hex[:8]}"
+    spec = {"intent": intent}
+    if intent == "standing":
+        spec["basis"] = "stated"
+    if asked:
+        spec["qualify_asked_on"] = asked
+    if confirmed:
+        spec["confirmed_on"] = confirmed
+    cur.execute("""insert into crm_bulk_listings (id, kind, party, company_id, summary, status, spec, context, repeat, repeat_quote)
+                   values (%s, 'demand', 'Expiry test buyer', 'exp_co', 'Toyota Proace 50 kWh packs', %s, %s::jsonb, '{}'::jsonb, %s, %s)""",
+                (lid, status, json.dumps(spec), repeat, "we take 10 a month" if repeat else None))
+    return lid
+
+
+def outcome(cur, lid):
+    cur.execute("select status, closed_reason, demand_status, demand_status_reason from crm_bulk_listings where id = %s", (lid,))
+    return tuple(cur.fetchone().values())
+
+
+def test_expiry_closes_an_unanswered_request_as_not_filled_no_reply_and_leaves_the_rest(dict_cur):
+    import datetime as dt
+    from demand_lifecycle import expire_demand
+    cur = dict_cur
+    unanswered = asked_line(cur, asked="2026-11-26")                       # 21 days ago
+    recent = asked_line(cur, asked="2026-11-27")                           # 20 days ago
+    answered = asked_line(cur, asked="2026-11-01", confirmed="2026-11-20")  # the buyer replied after the question
+    not_sent = asked_line(cur)                                              # qualifying, question never sent
+    plain_open = asked_line(cur, status="open")
+    standing = asked_line(cur, asked="2026-10-01", intent="standing")
+    repeat = asked_line(cur, asked="2026-10-01", repeat=True)
+    changes = expire_demand(cur, dt.date(2026, 12, 17))
+    assert outcome(cur, unanswered) == ("closed", "expired", "not_filled", "no_reply")
+    assert outcome(cur, recent) == ("qualifying", None, "open", None)
+    assert outcome(cur, answered) == ("qualifying", None, "open", None)
+    assert outcome(cur, not_sent) == ("qualifying", None, "open", None)
+    assert outcome(cur, plain_open) == ("open", None, "open", None)
+    assert outcome(cur, standing) == ("qualifying", None, "open", None)
+    assert outcome(cur, repeat) == ("qualifying", None, "open", None)
+    mine = {c["id"]: c["action"] for c in changes if c["id"] in {unanswered, recent, answered, not_sent, plain_open, standing, repeat}}
+    assert mine == {unanswered: "expired", not_sent: "question_not_sent"}
+
+
+def test_a_line_the_backfill_has_not_reached_is_not_filled_by_a_paid_deal(cur):
+    # why 144 needs the backfill applied: demand_status is still null, so the trigger leaves the line alone
+    lid = line(cur)
+    cur.execute("update crm_bulk_listings set demand_status = null where id = %s", (lid,))
+    deal(cur, lid, "paid")
+    assert state(cur, lid) == ("open", None, None)
