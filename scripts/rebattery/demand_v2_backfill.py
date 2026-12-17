@@ -5,7 +5,8 @@ Fills the new fields from what the CRM already holds, and writes a preview with 
 
   catalogue   crm_product_catalogue from model_aliases.json, one row per model and per nominal kWh variant
   requests    one crm_demand_requests row per demand row that has none (its W- code, buyer, owner, channel,
-              evidence, asked on); the row becomes line 1 of it
+              basis stated or researched, evidence, asked on); the row becomes line 1 of it. A line under a
+              researched request is archived (research) instead of open: only stated demand is work
   lines       demand_status and reason from status and closed_reason; duplicate_of from context.duplicate_of;
               last_confirmed_on from the buyer's own dates only; quantity min, max, unit and who gave it, from the
               quantity text when it reads as one quantity; the catalogue product when the line names one model
@@ -16,7 +17,9 @@ Fills the new fields from what the CRM already holds, and writes a preview with 
 
 Repeat is never set by rule: it needs the buyer's words and a person's yes, so the preview lists candidates.
 
-Preview is the default: everything runs in one transaction that is rolled back, and the reports go to --out.
+Preview is the default: everything runs in one REPEATABLE READ transaction that is rolled back, and the reports go
+to --out. The hand-check lists include no_evidence (open lines whose request has no link or quote), paid_but_open
+(a person closes them), and duplicate_no_keeper.
 --apply commits, unless buyer wants or the legacy demand fields changed or a demand row is not in exactly one place:
 then it rolls back too. Run --apply on the live CRM only after a backup and explicit approval.
 
@@ -122,7 +125,7 @@ def persona_for(company):
 # A unit word right after the number. Strong words name the unit; weak ones (battery, unit, pieces) say "items" and
 # take the line's format when it has one.
 STRONG_UNITS = [("modules", r"modules?"), ("cells", r"cells?"), ("packs", r"packs?|battery-packs?"), ("MWh", r"mwh"),
-                ("kWh", r"kwh"), ("systems", r"containers?|systems?|cabinets?|megapacks?|bess"), ("tonnes", r"tonnes?|tons?|t")]
+                ("kWh", r"kwh"), ("systems", r"systems?|cabinets?|megapacks?|bess"), ("tonnes", r"tonnes?|tons?|t")]
 WEAK_UNITS = r"batter(y|ies)|units?|pcs|pieces?|vehicles?|cars?"
 OUR_FLOOR = re.compile(r"our floor|not the buyer|our minimum|we set", re.I)
 NUMBER = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
@@ -140,6 +143,8 @@ def _unit_after(after, formats=()):
     for i, word in enumerate(words):
         if not re.fullmatch(r"[a-z-]+", word):
             break  # "10 MW / 20 MWh": a slash or a number ends the phrase
+        if re.fullmatch(r"containers?", word):
+            return "container", False  # "20ft container x 2": a container is a size, not a count of systems
         for name, rx in STRONG_UNITS:
             if re.fullmatch(rx, word):
                 if name == "kWh" and any(re.fullmatch(r"packs?|modules?|cells?", w) for w in words[i + 1:]):
@@ -158,8 +163,8 @@ def _unit_after(after, formats=()):
 
 
 def parse_quantity(text, formats=()):
-    """(min, max, unit, flag). flag: one, range, several (more than one ask), capacity (a size, not a count), no_unit,
-    missing. Only one and range carry numbers; the rest go to the hand-check list."""
+    """(min, max, unit, flag). flag: one, range, several (more than one ask), capacity (a size, not a count), container
+    (not a unit), no_unit, missing. Only one and range carry numbers; the rest go to the hand-check list."""
     if not text or not text.strip():
         return None, None, None, "missing"
     t = text.lower()
@@ -172,6 +177,8 @@ def parse_quantity(text, formats=()):
     unit, capacity = _unit_after(t[unit_from:], formats)
     if capacity:
         return None, None, unit, "capacity"
+    if unit == "container":
+        return None, None, None, "container"
     if unit is None:
         return None, None, None, "no_unit"
     if len({m.group() for m in matches}) > 2 or re.search(r"lines|then|earlier|monthly|a month|per month|batches|tranche|and \d|\+ ?\d", t):
@@ -283,6 +290,11 @@ def fetch(cur, sql, args=()):
     return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
+def fetch_rows(cur, sql, args=()):
+    cur.execute(sql, args)
+    return cur.fetchall()
+
+
 def snapshot(cur, skip=()):
     """Counts and checksums of what the backfill must not change: wants (whole rows but their timestamps), activity and
     the legacy demand fields. skip: demand rows a reviewed split rewrites or makes, whose wants change by design."""
@@ -315,24 +327,28 @@ def backfill_lines(cur, catalogue_ids, report):
                          left join crm_companies c on c.id = l.company_id
                          where l.kind = 'demand' order by l.created_at, l.id""")
     queue = []
-    requests_made = 0
+    requests_made = requests_researched = 0
     qty_flags = Counter()
     for row in rows:
         spec, ctx = row["spec"] or {}, row["context"] or {}
-        # request header
+        # request header. Basis: the channel's default (research is researched, the rest stated), and a legacy
+        # spec.basis "estimated" is researched too.
+        estimated = spec.get("basis") == "estimated"
         if not row["request_id"]:
-            cur.execute("""insert into crm_demand_requests (ref, company_id, person_id, total_quantity, owner, channel,
+            cur.execute("""insert into crm_demand_requests (ref, company_id, person_id, total_quantity, owner, channel, basis,
                              channel_detail, evidence_url, evidence_quote, asked_on, needed_by, made_from_listing_id,
                              created_at)
-                           values (coalesce(%s, demand_request_ref_new()), %s, %s, %s, %s,
-                             demand_channel_from_source(%s, %s), %s, %s, %s, %s, %s, %s, %s)
+                           values (coalesce(%s, demand_ref_new()), %s, %s, %s, %s,
+                             demand_channel_from_source(%s, %s),
+                             case when %s then 'researched' else demand_basis_for_channel(demand_channel_from_source(%s, %s)) end,
+                             %s, %s, %s, %s, demand_date(%s::text), %s, %s)
                            on conflict (made_from_listing_id) where made_from_listing_id is not null do nothing
                            returning id""",
                         (row["ref"], row["company_id"], row["person_id"], row["quantity"],
                          ctx.get("owner") if ctx.get("owner") in ("Alex", "Ari", "Sean") else None,
-                         row["source_kind"], row["source_label"], row["source_label"], row["source_url"],
-                         row["source_quote"], row["observed_on"], spec.get("needed_by") or None, row["id"],
-                         row["created_at"]))
+                         row["source_kind"], row["source_label"], estimated, row["source_kind"], row["source_label"],
+                         row["source_label"], row["source_url"], row["source_quote"], row["observed_on"],
+                         str(spec["needed_by"]) if spec.get("needed_by") else None, row["id"], row["created_at"]))
             made = cur.fetchone()
             if made:
                 requests_made += 1
@@ -340,28 +356,44 @@ def backfill_lines(cur, catalogue_ids, report):
             else:
                 cur.execute("""update crm_bulk_listings l set request_id = r.id, line_no = 1 from crm_demand_requests r
                                where r.made_from_listing_id = l.id and l.id = %s""", (row["id"],))
+        elif estimated:
+            # a header made before this rule (a trigger default from the channel) for a line the data calls an estimate
+            cur.execute("update crm_demand_requests set basis = 'researched' where id = %s and basis = 'stated'", (row["request_id"],))
+            requests_researched += cur.rowcount
+        cur.execute("""select r.basis, r.channel, r.channel_detail, r.evidence_url, r.evidence_quote,
+                         demand_source_label(r.basis, r.channel, r.channel_detail, r.evidence_url)
+                       from crm_bulk_listings l join crm_demand_requests r on r.id = l.request_id where l.id = %s""", (row["id"],))
+        basis, channel, channel_detail, evidence_url, evidence_quote, source_label = cur.fetchone()
         # status
         cur.execute("select status, reason from demand_status_from_legacy(%s, %s)", (row["status"], row["closed_reason"]))
         status, reason = cur.fetchone()
+        if basis != "stated" and status == "open":
+            # only stated demand is work; a closed row keeps its real outcome
+            status, reason = "archived", "research"
         keeper = ctx.get("duplicate_of") if reason == "duplicate" and ctx.get("duplicate_of") != row["id"] else None
         if keeper:
             cur.execute("select 1 from crm_bulk_listings where id = %s", (keeper,))
             keeper = keeper if cur.fetchone() else None
-        # the buyer's own dates only: when they asked, when they confirmed, when they last answered
-        buyer_dates = [d for d in (row["observed_on"], spec.get("confirmed_on"), ctx.get("latest_buyer_response_on")) if d]
-        last_confirmed = max(str(d)[:10] for d in buyer_dates) if buyer_dates else None
         # quantity
         formats_given = _strings(spec.get("formats"))
+        qmin, qmax, qunit, qflag = parse_quantity(row["quantity"], formats_given)
         if spec.get("intent") == "request" and isinstance(spec.get("volume"), (int, float)) and spec.get("volume_unit"):
             # the intake already read the quantity: a request's volume is its quantity (a standing row's is per month)
-            qmin = qmax = float(spec["volume"])
-            qunit, qflag = spec["volume_unit"], "one"
-        else:
-            qmin, qmax, qunit, qflag = parse_quantity(row["quantity"], formats_given)
+            volume, vunit = float(spec["volume"]), spec["volume_unit"]
+            if qflag == "range" and qmin is not None and qmax is not None:
+                # the text gives a wider range than the one number the intake kept ("500-5,000 cells an order",
+                # volume 500): keep the range when it agrees, else leave the number and flag it
+                if vunit == qunit and qmin <= volume <= qmax:
+                    qflag = "range"
+                else:
+                    qmin, qmax, qunit, qflag = volume, volume, vunit, "volume_text_mismatch"
+            else:
+                qmin = qmax = volume
+                qunit, qflag = vunit, "one"
         qty_flags[qflag] += 1
         source = None
         if qmin is not None or qmax is not None:
-            source = "us" if (OUR_FLOOR.search(row["quantity"] or "") or spec.get("basis") == "estimated") else "buyer"
+            source = "us" if (OUR_FLOOR.search(row["quantity"] or "") or estimated) else "buyer"
         # product: a catalogue pack when the line is a pack line naming exactly one model
         models = line_models(row)
         formats = {f.lower() for f in _strings(spec.get("formats"))}
@@ -395,18 +427,19 @@ def backfill_lines(cur, catalogue_ids, report):
                          demand_status_reason = case when demand_status is null then %s else demand_status_reason end,
                          demand_status = coalesce(demand_status, %s),
                          duplicate_of = coalesce(duplicate_of, %s),
-                         last_confirmed_on = coalesce(last_confirmed_on, %s),
+                         last_confirmed_on = coalesce(last_confirmed_on, demand_last_confirmed(observed_on, spec, context)),
                          qty_min = coalesce(qty_min, %s), qty_max = coalesce(qty_max, %s),
                          qty_unit = coalesce(qty_unit, %s), qty_source = coalesce(qty_source, %s),
                          catalogue_id = coalesce(catalogue_id, %s), unit_kwh = coalesce(unit_kwh, %s)
                        where id = %s""",
-                    (reason, status, keeper if reason == "duplicate" else None, last_confirmed, qmin, qmax, qunit if qmin or qmax else None, source, cat,
-                     unit_kwh, row["id"]))
+                    (reason, status, keeper if reason == "duplicate" else None, qmin, qmax, qunit if qmin or qmax else None,
+                     source, cat, unit_kwh, row["id"]))
         row.update(catalogue_id=cat)
         # hand-check queue
         research = row["source_kind"] == "research" or row["closed_reason"] == "research_profile"
         base = dict(ref=row["ref"], id=row["id"], buyer=row["party"], tier=row["tier"], status=status,
-                    reason=reason or "", summary=(row["summary"] or "")[:160], quantity=row["quantity"] or "")
+                    reason=reason or "", summary=(row["summary"] or "")[:160], quantity=row["quantity"] or "",
+                    channel=channel or "", channel_detail=channel_detail or "")
         if status == "open":
             n_products = max(len(models), len(_strings(spec.get("models"))),
                              len(ctx["lines"]) if isinstance(ctx.get("lines"), list) else 1)
@@ -421,6 +454,9 @@ def backfill_lines(cur, catalogue_ids, report):
                 queue.append(dict(base, check="no_buyer", detail=""))
             if not (ctx.get("owner") in ("Alex", "Ari", "Sean")):
                 queue.append(dict(base, check="no_owner", detail=""))
+            if not (evidence_url or evidence_quote):
+                # nothing to show where it came from: channel and detail are in the row so a person can find the email
+                queue.append(dict(base, check="no_evidence", detail=source_label))
         text = " ".join(filter(None, [row["summary"], row["quantity"], row["source_quote"], spec.get("conditions") if isinstance(spec.get("conditions"), str) else None]))
         if not research and status in ("open", "archived") and reason in (None, "moved_to_profile", "other") and (
                 spec.get("intent") == "standing" or REPEAT_WORDS.search(text)):
@@ -432,8 +468,30 @@ def backfill_lines(cur, catalogue_ids, report):
             queue.append(dict(base, check="closed_other", detail="closed as other: confirm archived"))
     report["demand_rows"] = len(rows)
     report["requests_made"] = requests_made
+    report["requests_marked_researched"] = requests_researched
     report["quantity_parse"] = dict(qty_flags)
     return queue
+
+
+def late_checks(cur, queue):
+    """Hand-check items that read the finished state, not one row at a time: open lines that already have a paid deal
+    (a person closes them; no automatic sweep), and archived duplicates with no keeper to move their offers to."""
+    queue += [dict(q, check="paid_but_open") for q in fetch(cur, """
+        select v.ref, v.id, v.buyer, c.outreach_tier as tier, v.demand_status as status,
+          coalesce(v.demand_status_reason, '') as reason, left(coalesce(v.summary, ''), 160) as summary,
+          coalesce(v.quantity_text, '') as quantity, coalesce(v.channel, '') as channel,
+          coalesce(v.channel_detail, '') as channel_detail,
+          'paid ' || coalesce(v.filled_qty::text, '?') || ' of ' || coalesce(coalesce(v.qty_max, v.qty_min)::text, '?') || ' '
+            || coalesce(v.qty_unit, '') || ' on ' || v.deals_paid || ' deal(s)' as detail
+        from demand_v v left join crm_companies c on c.id = v.company_id
+        where v.demand_status = 'open' and not v.standing and v.deals_paid > 0 order by v.ref""")]
+    queue += [dict(q, check="duplicate_no_keeper") for q in fetch(cur, """
+        select v.ref, v.id, v.buyer, c.outreach_tier as tier, v.demand_status as status,
+          coalesce(v.demand_status_reason, '') as reason, left(coalesce(v.summary, ''), 160) as summary,
+          coalesce(v.quantity_text, '') as quantity, coalesce(v.channel, '') as channel,
+          coalesce(v.channel_detail, '') as channel_detail, 'archived duplicate: name the line it duplicates' as detail
+        from demand_v v left join crm_companies c on c.id = v.company_id
+        where v.demand_status_reason = 'duplicate' and v.duplicate_of is null order by v.ref""")]
 
 
 def backfill_companies(cur, report):
@@ -529,11 +587,20 @@ def apply_decisions(cur, decisions, report):
 
     done = Counter()
     for item in decisions.get("repeat", []):
+        lid = line_id(item["line"])
+        cur.execute("select status, closed_reason from crm_bulk_listings where id = %s", (lid,))
+        status, closed_reason = cur.fetchone()
+        if status == "closed":
+            raise SystemExit(f"decisions: repeat line {item['line']} is closed ({closed_reason}); "
+                             "reopen it first, or leave it out: Repeat only goes on an open line")
         cur.execute("""update crm_bulk_listings set repeat = true, repeat_quote = %s, repeat_confirmed_by = %s,
                          repeat_confirmed_on = %s, demand_status = 'open', demand_status_reason = null
                        where id = %s""",
-                    (item["quote"], item["confirmed_by"], item["confirmed_on"], line_id(item["line"])))
+                    (item["quote"], item["confirmed_by"], item["confirmed_on"], lid))
         done["repeat"] += 1
+    columns = [r[0] for r in fetch_rows(cur, """select column_name from information_schema.columns
+                                                where table_schema = 'public' and table_name = 'crm_bulk_listings'
+                                                order by ordinal_position""")]
     for item in decisions.get("splits", []):
         parent = line_id(item["line"])
         [row] = fetch(cur, "select * from crm_bulk_listings where id = %s", (parent,))
@@ -549,25 +616,29 @@ def apply_decisions(cur, decisions, report):
                 cur.execute("""update crm_bulk_listings set summary = %(summary)s, spec = %(spec)s::jsonb, qty_min = %(qty_min)s,
                                  qty_max = %(qty_max)s, qty_unit = %(qty_unit)s, qty_source = %(qty_source)s,
                                  catalogue_id = %(catalogue_id)s, line_no = 1 where id = %(id)s""", dict(fields, id=parent))
-            else:
-                cur.execute("""insert into crm_bulk_listings (id, kind, party, company_id, person_id, contact, email, summary,
-                                 quantity, location, status, closed_reason, observed_on, source_kind, source_id, source_thread,
-                                 source_label, source_url, source_quote, spec, context, request_id, line_no, qty_min,
-                                 qty_max, qty_unit, qty_source, catalogue_id, last_confirmed_on, lane)
-                               select %(new_id)s, kind, party, company_id, person_id, contact, email, %(summary)s, null,
-                                 location, status, closed_reason, observed_on, source_kind, null, source_thread,
-                                 source_label, source_url, source_quote, %(spec)s::jsonb,
-                                 context || jsonb_build_object('split_from', id), request_id, %(line_no)s, %(qty_min)s,
-                                 %(qty_max)s, %(qty_unit)s, %(qty_source)s, %(catalogue_id)s, last_confirmed_on, lane
-                               from crm_bulk_listings where id = %(id)s""",
-                            dict(fields, id=parent, new_id=f"{parent}_l{n}"))
+                continue
+            child = f"{parent}_l{n}"
+            cur.execute("select 1 from crm_bulk_listings where id = %s", (child,))
+            if cur.fetchone():
+                done["split_lines_existing"] += 1  # a re-run of the same decisions: the child is already there
+                continue
+            # a child is the parent with only its own line fields changed, so Repeat, unit kWh, substitutes, family
+            # and every column added later carry over. ref is left null for the code trigger; source_id stays with
+            # the parent (it is unique per source).
+            overrides = {"id": "%(new_id)s", "ref": "null", "line_no": "%(line_no)s", "summary": "%(summary)s",
+                         "spec": "%(spec)s::jsonb", "quantity": "null", "qty_min": "%(qty_min)s", "qty_max": "%(qty_max)s",
+                         "qty_unit": "%(qty_unit)s", "qty_source": "%(qty_source)s", "catalogue_id": "%(catalogue_id)s",
+                         "source_id": "null", "context": "context || jsonb_build_object('split_from', id)"}
+            cur.execute(f"""insert into crm_bulk_listings ({', '.join(columns)})
+                            select {', '.join(overrides.get(c, c) for c in columns)}
+                            from crm_bulk_listings where id = %(id)s""", dict(fields, id=parent, new_id=child))
+            done["split_lines_made"] += 1
         if item.get("batch_rule") or item.get("total_quantity") or item.get("price_rule"):
             cur.execute("""update crm_demand_requests set batch_rule = coalesce(%s, batch_rule),
                              total_quantity = coalesce(%s, total_quantity), price_rule = coalesce(%s, price_rule)
                            where id = (select request_id from crm_bulk_listings where id = %s)""",
                         (item.get("batch_rule"), item.get("total_quantity"), item.get("price_rule"), parent))
         done["splits"] += 1
-        done["split_lines"] += len(item["lines"])
     for item in decisions.get("personas", []):
         cur.execute("update crm_companies set persona = %s, persona_source = 'person' where id = %s",
                     (item["persona"], item["company"]))
@@ -604,6 +675,13 @@ def checks(cur, report):
     result["open_lines_with_catalogue_product"] = cur.fetchone()[0]
     cur.execute("select count(*) from demand_v where repeat")
     result["repeat_lines"] = cur.fetchone()[0]
+    # where the lines come from: stated (the buyer told us), researched (we found it), inferred; by line status
+    cur.execute("""select coalesce(basis, 'no request'), coalesce(demand_status, 'none'), count(*) from demand_v
+                   group by 1, 2 order by 1, 2""")
+    by_basis = {}
+    for basis, status, n in cur.fetchall():
+        by_basis.setdefault(basis, {})[status] = n
+    result["lines_by_basis"] = {b: dict(counts, total=sum(counts.values())) for b, counts in by_basis.items()}
     cur.execute("select account_state, count(*) from crm_companies group by 1 order by 1")
     result["companies_by_state"] = dict(cur.fetchall())
     report["checks"] = result
@@ -620,7 +698,7 @@ def write_csv(path, rows):
 
 
 def views(cur, out):
-    write_csv(out / "open_by_request.csv", fetch(cur, """select request_ref, line_no, ref, buyer, owner, size, repeat,
+    write_csv(out / "open_by_request.csv", fetch(cur, """select request_ref, line_no, ref, buyer, owner, basis, source, size, repeat,
         summary, quantity_text, qty_min, qty_max, qty_unit, price_ceiling, price_currency, price_unit, catalogue_id,
         asked_on, last_confirmed_on, last_offered_on, progress
         from demand_v where demand_status = 'open' order by buyer, request_ref, line_no"""))
@@ -643,6 +721,17 @@ def main():
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     conn = psycopg2.connect(args.dsn)
+    try:
+        run(conn, args, out)
+    finally:
+        conn.close()  # rolls back whatever a failed run left open, so it never holds locks
+
+
+def run(conn, args, out):
+    from psycopg2 import errors
+    # One snapshot for the whole run: the before and after checks compare the same rows, so a concurrent importer
+    # cannot make them differ. Needs to be set before the first statement.
+    conn.set_session(isolation_level="REPEATABLE READ")
     cur = conn.cursor()
     cur.execute("select to_regclass('public.crm_demand_requests')")
     if not cur.fetchone()[0]:
@@ -650,13 +739,19 @@ def main():
     cur.execute("set local lock_timeout = '3s'")
     report = {"mode": "apply" if args.apply else "preview"}
     decisions = json.loads(Path(args.decisions).read_text()) if args.decisions else {}
-    skip = split_ids(cur, decisions)
-    before = snapshot(cur, skip)
-    catalogue_ids = load_catalogue(cur, report)
-    queue = backfill_lines(cur, catalogue_ids, report)
-    persona_rows = backfill_companies(cur, report)
-    if decisions:
-        apply_decisions(cur, decisions, report)
+    try:
+        skip = split_ids(cur, decisions)
+        before = snapshot(cur, skip)
+        catalogue_ids = load_catalogue(cur, report)
+        queue = backfill_lines(cur, catalogue_ids, report)
+        persona_rows = backfill_companies(cur, report)
+        if decisions:
+            apply_decisions(cur, decisions, report)
+        late_checks(cur, queue)
+    except errors.SerializationFailure:
+        # a writer changed a row this run also changed after the snapshot began
+        conn.rollback()
+        raise SystemExit("rolled back: a concurrent writer changed a row this run updates; run it again")
     after = snapshot(cur, skip)
     report["unchanged"] = {k: before[k] == after[k] for k in before}
     report["before"], report["after"] = before, after
@@ -682,7 +777,6 @@ def main():
         conn.commit()
     else:
         conn.rollback()
-    conn.close()
     print(json.dumps(report, indent=2, default=str))
     if problems:
         sys.exit("rolled back: " + "; ".join(problems))
