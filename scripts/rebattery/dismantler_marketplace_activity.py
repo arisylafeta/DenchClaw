@@ -4,7 +4,7 @@
 Reads production `purchase_offers`, `deals` and `listings` (GET only) and writes crm_dismantler_marketplace, which
 crm_refresh_dismantler_tiers() reads for tiers S1 (paid deal) and S2 (bid in the last 12 months).
 A listing belongs to a dismantler through crm_stock_opportunities.marketplace_listing_id, or through its own platform
-account (crm_dismantlers.platform_account_id = listings.supplier_account_id). Bids from ReBattery or test accounts and
+account (crm_dismantlers.platform_account_id = listings.supplier_account_id). Recycling deals (waste sold by weight) are not stock sales and are skipped. Bids from ReBattery or test accounts and
 deals under 50 in value are skipped, the same test-traffic rule as platform_deal_customers.py.
 Output is aggregate counts only.
 """
@@ -58,7 +58,7 @@ def aggregate(owner_by_listing, offers, deals, excluded_buyers):
             entry['last_bid_at'] = when
     for deal in deals:
         company = owner_by_listing.get(str(deal['listing_id']))
-        if not company or deal.get('status') == 'cancelled' or float(deal.get('agreed_amount') or 0) < MIN_VALUE:
+        if not company or deal.get('source_type') == 'recycling_offer' or deal.get('status') == 'cancelled' or float(deal.get('agreed_amount') or 0) < MIN_VALUE:
             continue
         if deal.get('counterparty_account_id') in excluded_buyers:
             continue
@@ -79,7 +79,7 @@ def main():
         reader = PlatformReader(*platform_credentials())
         listings = reader.table('listings', 'id,supplier_account_id', 'created_at.asc')
         offers = reader.table('purchase_offers', 'listing_id,buyer_account_id,offer_kind,status,submitted_at', 'created_at.asc')
-        deals = reader.table('deals', 'listing_id,status,workflow_step,agreed_amount,counterparty_account_id,started_at,completed_at',
+        deals = reader.table('deals', 'listing_id,source_type,status,workflow_step,agreed_amount,counterparty_account_id,started_at,completed_at',
                              'created_at.asc')
         with psycopg2.connect(dbname='denchclaw') as conn, conn.cursor() as cursor:
             cursor.execute(OWNERS)

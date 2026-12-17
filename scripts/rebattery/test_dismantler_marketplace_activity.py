@@ -32,6 +32,6 @@ def test_agreement_changes_and_excluded_buyers_are_skipped():
 
 def test_only_paid_real_deals_count():
     deals = [deal('L1'), deal('L1', 'open', 'payment_confirmed'), deal('L1', 'open', 'accepted'), deal('L1', 'cancelled', 'payment_confirmed'),
-             deal('L1', amount=1), deal('L1', buyer='rebattery'), deal('L2', amount=None)]
+             deal('L1', amount=1), deal('L1', buyer='rebattery'), deal('L2', amount=None), dict(deal('L1'), source_type='recycling_offer')]
     result = mod.aggregate(OWNERS, [], deals, {'rebattery'})
     assert result['co_a']['paid_deals'] == 2 and 'co_b' not in result
