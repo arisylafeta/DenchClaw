@@ -146,7 +146,13 @@ def test_repeat_needs_the_buyers_words(cur):
 @needs_db
 def test_sean_can_own_a_company_and_module_is_a_price_unit(cur):
     co = new_company(cur, buyer_owner="Sean")
-    new_demand(cur, co, spec={"max_price": 900, "price_currency": "EUR", "price_unit": "module", "price_terms": "delivered"})
+    lid = new_demand(cur, co, summary="LG E78 modules", spec={"makes": ["LG"], "formats": ["Modules"], "max_price": 900,
+                                                              "price_currency": "EUR", "price_unit": "module", "price_terms": "delivered"})
+    # the buyer's want carries the module price too, rather than failing its sync
+    cur.execute("select count(*) from buyer_interest_sync_errors where source_id = %s", (lid,))
+    assert cur.fetchone()[0] == 0
+    cur.execute("select price_unit from buyer_interest where demand_id = %s", (lid,))
+    assert {r[0] for r in cur.fetchall()} == {"module"}
 
 
 @needs_db

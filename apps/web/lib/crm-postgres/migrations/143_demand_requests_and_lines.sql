@@ -170,6 +170,11 @@ alter table crm_bulk_listings add constraint crm_bulk_listings_demand_price_chec
     and ((spec->>'price_unit') is null or (spec->>'price_unit') in ('kWh', 'pack', 'module', 'cell', 'system'))
     and ((spec->>'price_terms') is null or (spec->>'price_terms') in ('delivered', 'ex_works'))));
 
+-- Buyer wants copy the price unit from their demand line, so they take the same units.
+alter table buyer_interest drop constraint if exists buyer_interest_price_unit_check;
+alter table buyer_interest add constraint buyer_interest_price_unit_check check (
+  price_unit is null or price_unit in ('kWh', 'pack', 'module', 'cell', 'system'));
+
 create index if not exists crm_bulk_listings_request_idx on crm_bulk_listings (request_id) where request_id is not null;
 create index if not exists crm_bulk_listings_demand_status_idx on crm_bulk_listings (demand_status) where kind = 'demand';
 
