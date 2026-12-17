@@ -17,7 +17,8 @@ import re
 
 import model_aliases as ma
 from demand_lifecycle import family_key
-from demand_lines import (REPEAT_WORDS, _strings, catalogue_pick, line_kwh, line_models, line_quantity, pack_groups)
+from demand_lines import (KWH_KEYS, REPEAT_WORDS, _strings, catalogue_pick, informative, line_kwh, line_models, line_quantity,
+                          pack_entries, pack_groups)
 
 OWNERS = ("Alex", "Ari", "Sean")
 # "any of these" is one line with a product family, not several products
@@ -81,18 +82,44 @@ def product_lines(row):
     names = ", ".join(f"{m['make']} {m['model']}" for m in models)
     if len(groups) > 1 and ANY_OF.search(text):
         return [{"intake_note": f"kept as one line: the ask says any of these ({names})"}]
+    entries = pack_entries(row.get("wants"), models, line_kwh(read_row(row))) if models else []
+    if len(entries) > 1:
+        return [entry_piece(row, entry) for entry in entries]
     if len(models) > 1 and len(groups) == 1:
-        return [{"intake_note": f"kept as one line: {names} carry the same pack ({ma.pack_family(models[0]['make'], models[0]['slug'])})"}]
-    if len(groups) > 1:
-        spec = row.get("spec") or {}
-        out = []
-        for n, group in enumerate(groups, start=1):
-            makes = list(dict.fromkeys(m["make"] for m in group))
-            wants = " / ".join(f"{m['make']} {m['model']}" for m in group)
-            out.append({"wants": wants, "spec": {**spec, "makes": makes, "models": [m["model"] for m in group]},
-                        **({} if n == 1 else {"quantity": None}), "volume": None, "volume_unit": None})
-        return out
+        note = f"kept as one line: {names} carry the same pack ({ma.pack_family(models[0]['make'], models[0]['slug'])})"
+        if entries and len(entries[0]["kwhs"]) > 1:
+            figures = " and ".join(f"{k:g}" for k in entries[0]["kwhs"])
+            note += f"; {figures} kWh are one pack (net and gross naming, model_aliases sameKwh)"
+        return [{"intake_note": note}]
     return [{}]
+
+
+def entry_piece(row, entry):
+    """The line overrides for one product of a split ask. The line keeps the buyer's own clause(s) for the product, the
+    count only when a clause states one, and in its spec only what applies to it (its make, models and kWh). What the
+    whole ask states (SoH floor, chemistry, formats, delivery) stays in the spec as the buyer gave it; the whole-ask
+    quantity stays on the request header, on no line."""
+    models = entry["models"]
+    makes = list(dict.fromkeys(m["make"] for m in models))
+    label = " / ".join(f"{m['make']} {m['model']}" for m in models)
+    kwh = entry["kwh"]
+    spec = {k: v for k, v in (row.get("spec") or {}).items()
+            if k not in KWH_KEYS + ("part_numbers", "make", "model", "makes", "models")}
+    spec.update(makes=makes, models=[m["model"] for m in models])
+    if kwh is not None:
+        spec["kwh"] = kwh
+    own = [c for c in entry["clauses"] if informative(c)]
+    wants = "; ".join(own) if own else (f"{label} {ma.kwh_text(kwh)} kWh" if kwh is not None else label)
+    parts = [p for p in _strings((row.get("spec") or {}).get("part_numbers")) if any(p.lower() in c.lower() for c in own)]
+    if parts:
+        spec["part_numbers"] = parts
+    piece = {"wants": wants, "spec": spec, "quantity": None, "volume": None, "volume_unit": None,
+             "product_family": family_key(f"{label} {ma.kwh_text(kwh)} kwh" if kwh is not None else label)}
+    if entry["count"]:
+        unit = next(filter(None, map(unit_word, own)), None) or "packs"
+        piece["quantity"] = f"{entry['count']:g} {unit}"
+        piece["v2"] = {"qty_min": entry["count"], "qty_max": entry["count"], "qty_unit": unit, "qty_source": "buyer"}
+    return piece
 
 
 def build_lines(row, catalogue_ids=frozenset()):
@@ -104,9 +131,10 @@ def build_lines(row, catalogue_ids=frozenset()):
         line = {k: row.get(k) for k in VIEW_COLUMNS}
         v2 = dict(piece.pop("v2", None) or {})
         note = piece.pop("intake_note", None)
+        piece_family = piece.pop("product_family", None)
         line.update(piece)
         if split:
-            line["product_family"] = family_key(line["wants"])
+            line["product_family"] = piece_family or family_key(line["wants"])
             if n > 1:
                 line["source_id"] = None  # the request's source id stays on line 1, where importers look it up
             ctx = dict(row.get("context") or {})
@@ -214,5 +242,28 @@ def create_request(cur, row, lines=None, ids=None):
     lines = lines if lines is not None else build_lines(row, catalogue_ids(cur) if ids is None else ids)
     cur.execute("select demand_request_create(%s::jsonb, %s::jsonb) as result",
                 (json.dumps(build_header(row, lines), default=str), json.dumps(lines, default=str)))
+    found = cur.fetchone()
+    return found["result"] if isinstance(found, dict) else found[0]
+
+
+def request_for_source(cur, row):
+    """The request an earlier import of this source made, else None (the same key demand_request_create stores)."""
+    if not (row.get("source_id") and row.get("source_kind")):
+        return None
+    cur.execute("select id from crm_demand_requests where source_key = %s", (f"{row['source_kind']}:{row['source_id']}",))
+    found = cur.fetchone()
+    return (found["id"] if isinstance(found, dict) else found[0]) if found else None
+
+
+def request_families(cur, request_id):
+    """The product families of the request's lines, whatever their status: a product the request already has."""
+    cur.execute("select product_family from crm_bulk_listings where request_id = %s", (request_id,))
+    return {family_key(r["product_family"] if isinstance(r, dict) else r[0]) for r in cur.fetchall()}
+
+
+def add_line(cur, request_id, line):
+    """One more line on an existing request, as the TypeScript acceptDemand does for a later card of the same source:
+    the source id stays on the first line only."""
+    cur.execute("select demand_request_add_line(%s, %s::jsonb) as result", (request_id, json.dumps({**line, "source_id": None}, default=str)))
     found = cur.fetchone()
     return found["result"] if isinstance(found, dict) else found[0]

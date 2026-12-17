@@ -19,6 +19,8 @@ KWH_SNAP = _DATA["kwhSnap"]
 KWH_VARIANTS = {(v["make"], v["model"]): tuple(v["kwh"]) for v in _DATA["kwhVariants"]}
 # (key make, model slug) -> platform name, for models that share one physical pack under different names
 PLATFORM_OF = {tuple(m.split("/")): p["name"] for p in _DATA["platforms"] for m in p["models"]}
+# platform name -> (net kWh, gross kWh) pairs that name one pack
+SAME_KWH = {p["name"]: tuple(tuple(pair) for pair in p.get("sameKwh", ())) for p in _DATA["platforms"]}
 _FROM = "àáâãäåāăąçćčďèéêëēėęěìíîïīįñńňòóôõöøōőťùúûüūůűýÿžźżšśł"
 _TO = "aaaaaaaaacccdeeeeeeeeiiiiiinnnooooooootuuuuuuuyyzzzssl"
 _TABLE = str.maketrans(_FROM, _TO)
@@ -205,6 +207,15 @@ def pack_family(make, slug):
     E-GMP ...), else the model itself. Two models with the same pack family are one product."""
     key = canonical_make_slug(make) or make_fold(make)
     return PLATFORM_OF.get((key, slug), f"{key}/{slug}")
+
+
+def same_pack_kwh(family, a, b):
+    """True when two kWh figures of one pack family name the same physical pack: within KWH_SNAP of each other (64 and
+    64.8), or a net and gross pair the platform lists (MEB 58 and 62). Other sizes of one platform are different packs."""
+    if abs(a - b) <= KWH_SNAP:
+        return True
+    return any((abs(a - x) <= 0.5 and abs(b - y) <= 0.5) or (abs(a - y) <= 0.5 and abs(b - x) <= 0.5)
+               for x, y in SAME_KWH.get(family, ()))
 
 
 # Words a buyer text uses for what it does not want or sells; a make or model after one of them in the same clause is not asked for.

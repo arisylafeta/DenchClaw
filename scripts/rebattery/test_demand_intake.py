@@ -10,6 +10,7 @@ import uuid
 import pytest
 
 import demand_intake as di
+import model_aliases as ma
 import demand_survey_import as survey
 import demand_v2_backfill as bf
 
@@ -40,13 +41,73 @@ def test_two_models_become_two_lines_and_nothing_is_attributed_to_a_line_the_buy
     for line in lines:
         assert line["spec"]["models"] in (["Kona"], ["Leaf"]) and line["spec"]["formats"] == ["Packs"]
         assert line["volume"] is None and "v2" not in line or "qty_min" not in line.get("v2", {})
-    assert lines[0]["quantity"] == "10 packs" and lines[1]["quantity"] is None
+    assert [line["quantity"] for line in lines] == [None, None]  # the whole-ask quantity is on the header, never on line 1 alone
     assert lines[0]["source_id"] == "email:m1" and lines[1]["source_id"] is None
 
 
 def one_line(text, **extra):
     """The lines the ask makes, for a plain text ask with a quantity."""
     return di.build_lines({**ASK, "wants": text, "spec": {"formats": ["Packs"]}, **extra})
+
+
+def split(text, **extra):
+    return di.build_lines({**ASK, "wants": text, "quantity": "12 packs", "volume": 12, "spec": {"formats": ["Packs"], "min_soh": 70}, **extra})
+
+
+def test_different_kwh_tied_to_different_models_of_one_platform_are_different_packs():
+    ioniq, ev9, ev6 = split("8 Ioniq 5 77.4 kWh and 4 EV9 99.8 kWh and Kia EV6 58 kWh")  # all E-GMP, three sizes
+    assert [l["wants"] for l in (ioniq, ev9, ev6)] == ["8 Ioniq 5 77.4 kWh", "4 EV9 99.8 kWh", "Kia EV6 58 kWh"]
+    assert [l["spec"]["kwh"] for l in (ioniq, ev9, ev6)] == [77.4, 99.8, 58]
+    assert [l["product_family"] for l in (ioniq, ev9, ev6)] == ["hyundai ioniq 5 77.4 kwh", "kia ev9 99.8 kwh", "kia ev6 58 kwh"]
+    two = split("Hyundai Kona 39 kWh and Kia Niro 64 kWh")  # the kona-niro platform: 39 and 64 are two packs
+    assert [l["spec"]["kwh"] for l in two] == [39, 64]
+    zoes = split("Renault Zoe Gen 2 52kWh, Zoe Gen 1 41kWh, Citroen C3 44kWh")
+    assert [(l["spec"]["models"], l["spec"]["kwh"]) for l in zoes] == [(["Zoe"], 52), (["Zoe"], 41), (["C3"], 44)]
+
+
+def test_net_and_gross_naming_of_one_pack_is_one_line_and_the_note_says_why():
+    for text in ("VW ID.3 58 kWh net and VW ID.4 62 kWh gross", "Hyundai Kona 64 kWh and Kia Niro 64.8 kWh"):
+        [line] = split(text)
+        assert line["wants"] == text and "are one pack" in line["context"]["intake_note"] or "carry the same pack" in line["context"]["intake_note"]
+    [meb] = split("VW ID.3 58 kWh net and VW ID.4 62 kWh gross")
+    assert "58 and 62 kWh are one pack" in meb["context"]["intake_note"]
+    assert len(split("VW ID.3 58 kWh and VW ID.4 77 kWh")) == 2  # 58 and 77 are different MEB packs
+    assert ma.same_pack_kwh("meb", 58, 62) and ma.same_pack_kwh("meb", 77, 82) and not ma.same_pack_kwh("meb", 58, 77)
+    assert ma.same_pack_kwh("kona-niro", 64, 64.8) and not ma.same_pack_kwh("egmp", 72.6, 77.4)
+
+
+def test_a_line_keeps_the_buyers_clause_and_only_what_applies_to_it():
+    row = {"spec": {"formats": ["Packs"], "min_soh": 70, "kwh": 77.4, "part_numbers": ["295B0-5SH0A"]}}
+    leaf, zoe = split("Nissan Leaf 40 kWh pack 295B0-5SH0A; Renault ZOE 41 kWh at EUR 900", **row)
+    assert leaf["wants"] == "Nissan Leaf 40 kWh pack 295B0-5SH0A" and zoe["wants"] == "Renault ZOE 41 kWh at EUR 900"
+    assert leaf["spec"]["part_numbers"] == ["295B0-5SH0A"] and "part_numbers" not in zoe["spec"]
+    assert (leaf["spec"]["kwh"], zoe["spec"]["kwh"]) == (40, 41)  # not the whole-row 77.4
+    assert leaf["spec"]["min_soh"] == zoe["spec"]["min_soh"] == 70  # a condition of the whole ask stays
+    assert leaf["spec"]["makes"] == ["Nissan"] and zoe["spec"]["models"] == ["Zoe"]
+    # no clause names only the model: the line falls back to make and model, and to a kWh stated for the whole ask
+    a, b = split("Renault Zoe and Citroen C3 packs, 52 kWh")
+    assert (a["wants"], b["wants"]) == ("Renault Zoe 52 kWh", "Citroen C3 52 kWh")
+
+
+def test_a_count_in_a_clause_is_the_buyers_for_that_product_otherwise_no_line_has_a_quantity():
+    ioniq, ev9, ev6 = split("8 Ioniq 5 77.4 kWh and 4 EV9 99.8 kWh and Kia EV6 58 kWh")
+    assert (ioniq["quantity"], ioniq["v2"]["qty_min"], ioniq["v2"]["qty_unit"], ioniq["v2"]["qty_source"]) == ("8 packs", 8, "packs", "buyer")
+    assert ev9["v2"]["qty_min"] == 4 and ev9["v2"]["unit_kwh"] == 99.8
+    assert ev6["quantity"] is None and "qty_min" not in ev6.get("v2", {})  # the whole-ask 12 is on no line
+    for line in split("Hyundai Kona and Nissan Leaf packs"):
+        assert line["quantity"] is None and "qty_min" not in line.get("v2", {})
+    header = di.build_header({**ASK, "wants": "Hyundai Kona and Nissan Leaf packs"}, [])
+    assert header["total_quantity"] == "10 packs"
+    # a year, a kWh figure or an example is not a count
+    for text in ("2019 Renault Zoe 41 kWh and Nissan Leaf 40 kWh", "60 kWh Renault Zoe and 40 kWh Nissan Leaf",
+                 "Renault Zoe 41 kWh, e.g. 8 Nissan Leaf 40 kWh"):
+        assert all(l["quantity"] is None for l in split(text)), text
+
+
+def test_tesla_model_3_and_y_stay_two_lines_and_a_list_with_no_clauses_falls_back_to_make_and_model():
+    assert len(split("Tesla Model 3 and Tesla Model Y packs")) == 2
+    lines = split("Reference list: platforms (Renault Zoe, Nissan Leaf, Hyundai Kona/Kia Niro, BMW i3 and Tesla Model 3)")
+    assert sorted(l["wants"] for l in lines) == ["BMW i3", "Hyundai Kona / Kia Niro", "Nissan Leaf", "Renault Zoe", "Tesla Model 3"]
 
 
 def test_any_of_these_stays_one_line():
@@ -171,7 +232,7 @@ def test_one_request_with_a_line_per_product_refs_and_numbers(cur):
     assert cur.fetchone()["n"] == 1  # the 143 trigger did not add a one-line request per line
     first, second = lines_of(cur, result["request_id"])
     assert first["status"] == "qualifying" and first["demand_status"] == "open" and first["spec"]["intent"] == "request"
-    assert (first["quantity"], second["quantity"]) == ("10 packs", None)
+    assert (first["quantity"], second["quantity"]) == (None, None)
     assert first["observed_on"].isoformat() == "2026-12-10" and first["last_confirmed_on"].isoformat() == "2026-12-10"
     cur.execute("select * from crm_demand_requests where id = %s", (result["request_id"],))
     req = cur.fetchone()
@@ -221,6 +282,41 @@ def test_a_product_the_buyer_already_has_open_is_not_added_twice(cur):
     assert survey.insert(cur, {**ASK, "company_id": cid, "source_id": "email:b"}) is True
     cur.execute("select count(*) as n from crm_bulk_listings where company_id = %s and kind = 'demand'", (cid,))
     assert cur.fetchone()["n"] == 2  # Kona was there; the Leaf line came in under the new request
+
+
+@needs_db
+def test_a_later_card_from_the_same_source_adds_the_new_product_as_a_line_and_the_same_product_adds_nothing(cur):
+    cid, source = company(cur), f"email:{uuid.uuid4().hex[:6]}"
+    first = {**ASK, "wants": "Hyundai Kona packs", "company_id": cid, "source_id": source, "product_family": "hyundai kona"}
+    assert survey.insert(cur, dict(first)) is True
+    cur.execute("select request_id from crm_bulk_listings where company_id = %s", (cid,))
+    request_id = cur.fetchone()["request_id"]
+    # the same source again, now with a second product: Kona is already a line, Leaf is new
+    both = {**first, "wants": "Hyundai Kona and Nissan Leaf packs"}
+    assert survey.insert(cur, dict(both)) is True
+    lines = lines_of(cur, request_id)
+    assert [l["line_no"] for l in lines] == [1, 2] and lines[1]["summary"] == "Nissan Leaf"
+    assert lines[0]["source_id"] == source and lines[1]["source_id"] is None  # the source id stays on line 1, as in TS
+    cur.execute("select count(*) as n from crm_demand_requests where company_id = %s", (cid,))
+    assert cur.fetchone()["n"] == 1
+    # and again, and the single product again: nothing is added
+    assert survey.insert(cur, dict(both)) is False and survey.insert(cur, dict(first)) is False
+    assert len(lines_of(cur, request_id)) == 2
+
+
+@needs_db
+def test_when_line_1_is_dropped_the_request_keeps_its_evidence_and_the_first_written_line_carries_the_source(cur):
+    cid = company(cur)
+    survey.insert(cur, {**ASK, "wants": "Hyundai Kona packs", "company_id": cid, "source_id": "email:a", "product_family": "hyundai kona"})
+    assert survey.insert(cur, {**ASK, "company_id": cid, "source_id": "email:b"}) is True  # Kona is open already: only Leaf
+    cur.execute("""select r.*, l.summary, l.source_id, l.ref as line_ref, l.line_no from crm_demand_requests r
+                   join crm_bulk_listings l on l.request_id = r.id where r.source_key = 'email:email:b'""")
+    [found] = cur.fetchall()
+    assert found["summary"] == "Nissan Leaf" and found["line_no"] == 1 and found["line_ref"] == found["ref"]
+    assert found["source_id"] == "email:b" and found["evidence_url"] == "https://mail/m1"
+    assert found["evidence_quote"] == "we need Kona and Leaf packs"
+    # a re-import finds the same request and the same lines: nothing is added, Kona is not resurrected
+    assert survey.insert(cur, {**ASK, "company_id": cid, "source_id": "email:b"}) is False
 
 
 @needs_db

@@ -126,6 +126,109 @@ def pack_groups(models):
     return list(groups.values())
 
 
+# Clauses and per-product entries ------------------------------------------------------------------------------------
+
+# A clause ends at a newline, bullet, semicolon, comma (not inside 1,000), colon, full stop, " / ", "and", "plus" or "&".
+# Brackets stay with the clause they sit in, unless they name a model themselves: then they are clauses of their own.
+_SEPARATOR = re.compile(r"[\n\u2022;]+|,(?!\d)|:\s|(?<!\be\.g)(?<!\bi\.e)\.\s|\s/\s|\s(?:and|plus|&)\s", re.I)
+_BRACKETS = re.compile(r"\([^()]*\)")
+# a number of its own ("5", "77.4", "2016", "8,000") or a part number (letters and digits, 6+ characters)
+_DETAIL = re.compile(r"(?<![\w.])\d[\d.,]*(?![\w])|\b(?=[a-z0-9-]*\d)(?=[a-z0-9-]*[a-z])[a-z0-9-]{6,}\b", re.I)
+_COUNT_BEFORE = re.compile(r"^(?:\d{1,3}(?:,\d{3})+|\d+)\s*(?:x|\u00d7)?\s+(?!kwh\b|kw\b|ah\b|v\b|%)(?=[a-z])", re.I)
+_COUNT_AFTER = re.compile(r"\b(?:x|\u00d7)\s*(\d+)\s*(?:packs?|modules?|cells?|units?)?\s*$", re.I)
+KWH_KEYS = ("kwh", "pack_kwh", "kwh_min", "kwh_max")
+
+
+def split_clauses(text, makes=()):
+    """The text cut into the buyer's own clauses, in order ("8 Ioniq 5 77.4 kWh and 4 EV9 99.8 kWh" is two). `makes` are
+    the makes the ask names, so a bare model word in a bracket ("(Kona, Niro)") is seen."""
+    held = []
+
+    def hold(match):
+        held.append(match.group())
+        return f"\x00{len(held) - 1}\x00"
+
+    def hold_unless_models(match):
+        return f";{match.group()[1:-1]};" if ma.named_models(match.group(), makes) else hold(match)
+
+    masked = _BRACKETS.sub(hold_unless_models, text or "")
+    out = []
+    for piece in _SEPARATOR.split(masked):
+        piece = re.sub(r"^[\s\-*\u2022]+", "", piece or "").strip()
+        piece = re.sub(r"\x00(\d+)\x00", lambda m: held[int(m.group(1))], piece)
+        if piece:
+            out.append(piece)
+    return out
+
+
+def clause_count(clause):
+    """The buyer's count for the product a clause names ("8 Ioniq 5 77.4 kWh", "Zoe x 4"), else None."""
+    if re.match(r"(?:19|20)\d\d\b", clause):
+        return None
+    head = _COUNT_BEFORE.match(clause)
+    if head:
+        return float(re.match(r"[\d,]+", clause).group().replace(",", ""))
+    tail = _COUNT_AFTER.search(clause)
+    return float(tail.group(1)) if tail else None
+
+
+def pack_entries(text, models, spec_kwh=None):
+    """One entry per product the text names: the packs of one family and one kWh. A clause that names models of a single
+    pack family is that family's own words; a clause that names several families, or none, can not be isolated.
+
+    Same pack, one entry: models of one family (ID.3, ID.4, Enyaq) share an entry unless the text ties different kWh
+    figures to them, and two figures that name one pack (64 and 64.8, MEB 58 net and 62 gross: model_aliases
+    same_pack_kwh) are one entry. Different sizes of one platform (Kona 39 and Niro 64, Zoe 41 and 52) are different
+    packs, one entry each. Returns [{family, kwh, kwhs, models, clauses, count, unit}] in order of first mention;
+    clauses is [] when no clause could be isolated for the entry (the line falls back to "make model")."""
+    keys = {(ma.make_fold(m["make"]), m["slug"]): m for m in models}
+    makes = list(dict.fromkeys(m["make"] for m in models))
+    families = list(dict.fromkeys(ma.pack_family(m["make"], m["slug"]) for m in models))
+    own = {family: {"tagged": [], "untagged": []} for family in families}
+    for clause in split_clauses(text, makes):
+        hits = [m for m in ma.named_models(clause, makes) if (ma.make_fold(m["make"]), m["slug"]) in keys]
+        found = {ma.pack_family(m["make"], m["slug"]) for m in hits}
+        if len(found) != 1:
+            continue
+        family = found.pop()
+        kwh = text_kwh(clause)
+        entry = (clause, kwh, [keys[(ma.make_fold(m["make"]), m["slug"])] for m in hits])
+        own[family]["tagged" if kwh is not None else "untagged"].append(entry)
+    entries = []
+    for family in families:
+        clusters = []  # [kwh, [kwhs], [(clause, hits)]]
+        for clause, kwh, hits in own[family]["tagged"]:
+            for cluster in clusters:
+                if ma.same_pack_kwh(family, cluster[0], kwh):
+                    cluster[1].append(kwh)
+                    cluster[2].append((clause, hits))
+                    break
+            else:
+                clusters.append([kwh, [kwh], [(clause, hits)]])
+        if not clusters:
+            clusters.append([None, [], []])
+        clusters[0][2] += [(clause, hits) for clause, _kwh, hits in own[family]["untagged"]]
+        named = {id(m) for _c, hits in (x for cl in clusters for x in cl[2]) for m in hits}
+        for n, (kwh, kwhs, parts) in enumerate(clusters):
+            members = list({id(m): m for _c, hits in parts for m in hits}.values())
+            if n == 0:  # models named only where no clause could be isolated ride with the family's first entry
+                members += [m for m in models if ma.pack_family(m["make"], m["slug"]) == family and id(m) not in named]
+            entries.append({"family": family, "kwh": kwh, "kwhs": sorted(set(kwhs)), "models": members,
+                            "clauses": [c for c, _h in parts]})
+    if not any(e["kwh"] is not None for e in entries) and spec_kwh is not None:
+        for entry in entries:
+            entry["kwh"] = spec_kwh  # one figure stated for the whole ask, tied to no clause
+    for entry in entries:
+        counts = [clause_count(c) for c in entry["clauses"]]
+        entry["count"] = sum(counts) if counts and all(n is not None for n in counts) else None
+    return entries
+
+
+def informative(clause):
+    """True when a clause says more than the model's name (a count, kWh, year, part number or price)."""
+    return bool(_DETAIL.search(clause))
+
+
 def line_kwh(row):
     spec = row["spec"] or {}
     for key in ("kwh", "pack_kwh"):

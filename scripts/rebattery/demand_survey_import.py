@@ -454,8 +454,16 @@ def insert(cur, row):
     # One request with a line per product the ask names (a single-product ask is one line). A product the buyer
     # already has open is not added again.
     lines = intake.build_lines(row, intake.catalogue_ids(cur))
-    fresh = lines if same_source else [line for line in lines if not existing_demand(cur, row, line["product_family"])]
-    if not fresh:
+    request_id = intake.request_for_source(cur, row)
+    if request_id:
+        # The source was imported before. Like acceptDemand in TypeScript: a product the request does not have yet is a
+        # new line on it, a product it has adds nothing.
+        have = intake.request_families(cur, request_id)
+        fresh = [line for line in lines if family_key(line["product_family"]) not in have
+                 and not existing_demand(cur, row, line["product_family"])]
+    else:
+        fresh = lines if same_source else [line for line in lines if not existing_demand(cur, row, line["product_family"])]
+    if not fresh and not same_source:
         return False
     # A buyer's own answer confirms the buy-box on that date; our estimate confirms nothing.
     observed = row.get("observed_on") or dt.date.today().isoformat()
@@ -463,7 +471,16 @@ def insert(cur, row):
     row = {**row, "observed_on": observed, "confirmed_on": confirmed}
     for line in fresh:
         line.update(observed_on=observed, confirmed_on=confirmed)
-    fresh[0]["source_id"] = row.get("source_id")
+    added = False
+    if request_id:
+        for line in fresh:
+            intake.add_line(cur, request_id, line)
+            added = True
+    elif fresh:
+        # The source id lives on the first line that is written, where importers look it up, even when line 1 of the
+        # ask was dropped because the buyer already has it open: the request's evidence and source key are on its
+        # header, and the first written line shares the request's W- code (demand_request_create).
+        fresh[0]["source_id"] = row.get("source_id")
     if same_source:
         # Only an unfinished survey answer that nobody has touched since is replaced by the finished one.
         cur.execute(
@@ -475,7 +492,9 @@ def insert(cur, row):
             [row["wants"], json.dumps(row.get("spec") or {}), row.get("note"), row.get("quantity"), row.get("location"),
              row["observed_on"], row["confirmed_on"], row.get("kind"), row.get("basis"), row.get("needed_by"),
              same_source["id"], row.get("note")])
-        return cur.fetchone() is not None
+        return cur.fetchone() is not None or added
+    if request_id:
+        return added
     return intake.create_request(cur, row, fresh)["created"]
 
 
