@@ -129,34 +129,35 @@ class DemandScreen(unittest.TestCase):
 
 
 class DemandAgeing(unittest.TestCase):
-    def test_expiry_boundaries_and_reconfirmation(self):
+    def test_nothing_closes_by_age_alone_but_an_unanswered_question(self):
+        # CRM demand plan, 17 Dec 2026: repeat and standing lines never lapse (re-confirmed every 3 months), an open
+        # request waits for an outcome (offered as Not filled after 30 days), and only an unanswered question closes.
         from demand_lifecycle import expiry_transition
         today = dt.date(2026, 10, 16)
         def row(days, **extra):
             return {"kind": "standing", "status": "open", "observed_on": today - dt.timedelta(days=days),
                     "confirmed_on": None, **extra}
-        self.assertIsNone(expiry_transition(row(59), today))
-        self.assertEqual(expiry_transition(row(60), today), "qualifying")
-        self.assertEqual(expiry_transition(row(120), today), "qualifying")
-        self.assertEqual(expiry_transition(row(121, status="qualifying"), today), "question_not_sent")
-        for kind, outcome in (("standing", "moved_to_profile"), ("request", "expired")):
-            qualifying = row(300, status="qualifying", kind=kind, qualify_entered_on=today-dt.timedelta(days=40))
-            self.assertEqual(expiry_transition(qualifying, today), "question_not_sent")
-            qualifying["qualify_asked_on"] = today-dt.timedelta(days=20)
-            self.assertIsNone(expiry_transition(qualifying, today))
-            qualifying["qualify_asked_on"] = today-dt.timedelta(days=21)
-            self.assertEqual(expiry_transition(qualifying, today), outcome)
-            # Creation/acceptance and sending on the same date is not a buyer response.
-            qualifying["observed_on"] = qualifying["qualify_asked_on"]
-            qualifying["confirmed_on"] = qualifying["qualify_asked_on"]
-            self.assertEqual(expiry_transition(qualifying, today), outcome)
-            qualifying["confirmed_on"] = today
-            self.assertIsNone(expiry_transition(qualifying, today))
-        self.assertIsNone(expiry_transition(row(121, confirmed_on=today), today))
-        self.assertIsNone(expiry_transition(row(90, kind="request"), today))
-        self.assertEqual(expiry_transition(row(91, kind="request"), today), "expired")
-        self.assertIsNone(expiry_transition(row(120, kind="request", needed_by=today), today))
-        self.assertEqual(expiry_transition(row(1, kind="request", needed_by=today-dt.timedelta(days=1)), today), "expired")
+        for days in (59, 60, 120, 400):
+            self.assertIsNone(expiry_transition(row(days), today))
+        standing_asked = row(300, status="qualifying", qualify_entered_on=today-dt.timedelta(days=40),
+                             qualify_asked_on=today-dt.timedelta(days=30))
+        self.assertIsNone(expiry_transition(standing_asked, today))
+        self.assertIsNone(expiry_transition(row(91, kind="request"), today))
+        self.assertIsNone(expiry_transition(row(1, kind="request", needed_by=today-dt.timedelta(days=1)), today))
+        repeat_asked = row(300, kind="request", repeat=True, status="qualifying", qualify_asked_on=today-dt.timedelta(days=30))
+        self.assertIsNone(expiry_transition(repeat_asked, today))
+        qualifying = row(300, status="qualifying", kind="request", qualify_entered_on=today-dt.timedelta(days=40))
+        self.assertEqual(expiry_transition(qualifying, today), "question_not_sent")
+        qualifying["qualify_asked_on"] = today-dt.timedelta(days=20)
+        self.assertIsNone(expiry_transition(qualifying, today))
+        qualifying["qualify_asked_on"] = today-dt.timedelta(days=21)
+        self.assertEqual(expiry_transition(qualifying, today), "expired")
+        # Creation/acceptance and sending on the same date is not a buyer response.
+        qualifying["observed_on"] = qualifying["qualify_asked_on"]
+        qualifying["confirmed_on"] = qualifying["qualify_asked_on"]
+        self.assertEqual(expiry_transition(qualifying, today), "expired")
+        qualifying["confirmed_on"] = today
+        self.assertIsNone(expiry_transition(qualifying, today))
 
 
 class PossibleScreen(unittest.TestCase):
@@ -615,7 +616,7 @@ class DemandRun(unittest.TestCase):
         finally:
             self.conn.rollback()
 
-    def test_lifecycle_merges_old_standing_asks_and_dedupes_by_family(self):
+    def test_lifecycle_keeps_standing_asks_in_demand_and_dedupes_by_family(self):
         from demand_lifecycle import expire_demand, existing_demand, reputation_for
         today = dt.date(2026, 10, 16)
         try:
@@ -635,14 +636,18 @@ class DemandRun(unittest.TestCase):
                 expire_demand(cur, today)
                 cur.execute("select id, status, closed_reason, qualify_question from crm_bulk_demand where company_id = 'co_age' order by id")
                 rows = {r["id"]: r for r in cur.fetchall()}
-                self.assertEqual(rows["btd_age_old"]["closed_reason"], "moved_to_profile")
-                self.assertEqual(rows["btd_age_confirm"]["status"], "qualifying")
-                self.assertEqual(rows["btd_age_confirm"]["qualify_question"], "Still buying?")
+                # Standing lines stay in Demand: no move to the profile, no "Still buying?" by age.
+                self.assertEqual(rows["btd_age_old"]["status"], "qualifying")
+                self.assertIsNone(rows["btd_age_old"]["closed_reason"])
+                self.assertEqual(rows["btd_age_confirm"]["status"], "open")
                 cur.execute("select match_hash, supply_match_hash from crm_bulk_demand where id = 'btd_age_confirm'")
-                self.assertEqual(dict(cur.fetchone()), {'match_hash': None, 'supply_match_hash': None})
+                self.assertEqual(dict(cur.fetchone()), {'match_hash': 'old', 'supply_match_hash': 'old'})
+                # The request whose question went unanswered closes: not filled, no reply.
                 self.assertEqual(rows["btd_age_request"]["closed_reason"], "expired")
+                cur.execute("select demand_status, demand_status_reason from crm_bulk_listings where id = 'btd_age_request'")
+                self.assertEqual(dict(cur.fetchone()), {"demand_status": "not_filled", "demand_status_reason": "no_reply"})
                 cur.execute("select buyer_profile from crm_companies where id = 'co_age'")
-                self.assertEqual(cur.fetchone()["buyer_profile"], {"formats": ["Packs"], "wants": "Leaf packs"})
+                self.assertIsNone(cur.fetchone()["buyer_profile"])
         finally:
             self.conn.rollback()
 
