@@ -15,7 +15,8 @@ const BOTS: Record<string, BotConfig> = {
   // Both, like Enricho: shared main chat on the Bots row, fresh private chats from New chat (Ari, 2 Dec 2026).
   papajules: { mode: "single", scope: "shared", name: "Jules Watcher", freshChats: true },
   dismantlercampaigns: { mode: "single", scope: "personal", name: "Dismantler Campaigns" },
-  auctions: { mode: "single", scope: "personal", name: "Auctions" },
+  // Shared like Enricho: one team main chat (Ari's pinned session) on the Bots row, fresh private chats from New chat (Ari, 17 Dec 2026).
+  auctions: { mode: "single", scope: "shared", name: "Auctions", freshChats: true },
   support: { mode: "single", scope: "shared", name: "Support", freshChats: true },
   // Both: a shared main chat on the Bots row, and fresh private chats from New chat (Ari, 30 Nov 2026).
   enricho: { mode: "single", scope: "shared", name: "Enricho", freshChats: true },
