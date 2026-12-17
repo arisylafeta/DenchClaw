@@ -296,10 +296,19 @@ async function priceIfMarked(ctx: Ctx, draftId: string, kind: ToKind, body: stri
   }
 }
 
+/** How many files are on a draft's email (Relay attached them: a cleaned file, a stock list or Alex's upload). */
+async function draftFileCount(mailMessageId: string | null | undefined): Promise<number> {
+  if (!mailMessageId) return 0;
+  const [row] = await queryPg<{ files: number }>(
+    "select coalesce(jsonb_array_length(case when jsonb_typeof(personalization->'attachments') = 'array' then personalization->'attachments' end), 0)::int as files from mail_message where id = $1",
+    [mailMessageId]);
+  return row?.files ?? 0;
+}
+
 async function writeReply(ctx: Ctx, a: DeskArgs["relay_write_reply"]): Promise<string> {
   const rows = await draftRows(ctx.item.id);
   const primary = rows.find((r) => r.role === "primary" && r.mail_message_id && !isSent(r));
-  if (claimsAttachment(a.body) && !(primary && claimsAttachment(await mainOf(primary)))) {
+  if (claimsAttachment(a.body) && !(primary && (claimsAttachment(await mainOf(primary)) || (await draftFileCount(primary.mail_message_id)) > 0))) {
     throw new RelayError(422, "Nothing can be attached from here. Don't say a file is attached; say Alex will send it, and suggest a to-do.");
   }
   if (primary) {
@@ -333,7 +342,7 @@ async function updateDraft(ctx: Ctx, a: DeskArgs["relay_update_draft"]): Promise
   if (isSent(row)) throw new RelayError(409, "That email has already gone.");
   const current = await mainOf(row);
   const body = a.body ?? current;
-  if (a.body !== undefined && claimsAttachment(a.body) && !claimsAttachment(current)) {
+  if (a.body !== undefined && claimsAttachment(a.body) && !claimsAttachment(current) && (await draftFileCount(row.mail_message_id)) === 0) {
     throw new RelayError(422, "Nothing can be attached from here. Don't say a file is attached; say Alex will send it.");
   }
   const { kind, refusal } = await guard(ctx, rows, { ...guardOf(row, body), to: a.to ?? row.to_emails });
