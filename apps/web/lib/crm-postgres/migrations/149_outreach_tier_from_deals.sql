@@ -20,7 +20,7 @@
 --                                                                   customer note a paid marketplace deal leaves (until
 --                                                                   a person unticks Customer)
 --   D2     full scope: engaged, contact and location known          contact and location, and a key account, a signed or
---                                                                   invoiced deal, a line closed "bought from us" with no
+--                                                                   invoiced deal, a filled ("bought from us") line with no
 --                                                                   deal on record, or an open standing (repeat) line
 --   D3     asked us for something, or replied                       an open, filled or not-filled demand line and a contact,
 --                                                                   or a key account, signed deal or bought line without
@@ -37,7 +37,8 @@
 --   3. outreach_tier_manual rows stay skipped by the existing update, so a hand-set tier still wins.
 -- Archived companies (account_state) leave the buyer pool the same way excluded ones do: D5, unless D1.
 --
--- Additive and idempotent. Needs migration 143 (account_state, demand_status). Safe to apply any time.
+-- Only stated demand counts: lines under a researched or inferred request (crm_demand_requests.basis) are skipped.
+-- Additive and idempotent. Needs migration 143 (account_state, demand_status, basis, demand_is_standing). Safe to apply any time.
 begin;
 set local lock_timeout = '3s';
 
@@ -58,13 +59,21 @@ with parties as (
     count(distinct offer_id) filter (where stage in ('signed', 'invoiced')) as deals_signed
   from parties group by company_id
 ), lines as (
-  -- research and offer-reply rows are Archived (143), so they never count as the buyer asking
-  select company_id,
-    count(*) filter (where demand_status = 'open') as lines_open,
-    count(*) filter (where demand_status = 'open' and (repeat or coalesce(spec->>'intent', '') = 'standing')) as lines_standing,
-    count(*) filter (where demand_status in ('open', 'filled', 'not_filled')) as lines_asked,
-    count(*) filter (where closed_reason = 'bought_from_us') as lines_bought
-  from crm_bulk_listings where kind = 'demand' and company_id is not null group by company_id
+  -- Only stated demand counts (principle 3): a line under a researched or inferred request is research, never the
+  -- buyer asking, whatever its status. Standing is the 143 rule, and a fill is demand_status 'filled' (143 maps
+  -- bought_from_us, became_trade and sold to it), so an archived duplicate that kept its closed reason adds nothing.
+  select b.company_id,
+    count(*) filter (where b.demand_status = 'open') as lines_open,
+    count(*) filter (where b.demand_status = 'open' and demand_is_standing(b.repeat, b.spec)) as lines_standing,
+    count(*) filter (where b.demand_status in ('open', 'filled', 'not_filled')) as lines_asked,
+    count(*) filter (where b.demand_status = 'filled') as lines_bought,
+    -- what the reason text says: requests (times asked) and the products on the ones still open or not filled
+    count(distinct b.request_id) filter (where b.demand_status in ('open', 'not_filled')) as requests_asked,
+    count(*) filter (where b.demand_status in ('open', 'not_filled')) as products_asked
+  from crm_bulk_listings b
+  join crm_demand_requests r on r.id = b.request_id
+  where b.kind = 'demand' and b.company_id is not null and r.basis = 'stated'
+  group by b.company_id
 ), facts as (
   select c.id as company_id, c.name,
     coalesce(d.deals_paid, 0) as deals_paid, coalesce(d.deals_signed, 0) as deals_signed,
@@ -73,6 +82,7 @@ with parties as (
     coalesce(c.notes ~* 'marked Customer from a paid marketplace deal' and c.notes !~* 'Customer unticked', false) as platform_paid,
     coalesce(l.lines_open, 0) as lines_open, coalesce(l.lines_standing, 0) as lines_standing,
     coalesce(l.lines_asked, 0) as lines_asked, coalesce(l.lines_bought, 0) as lines_bought,
+    coalesce(l.requests_asked, 0) as requests_asked, coalesce(l.products_asked, 0) as products_asked,
     c.key_account,
     (coalesce(c.relationship_stage, '') = 'Excluded' or coalesce(c.buyer_workstream_status, '') = 'Excluded') as excluded,
     (c.account_state = 'archived') as archived,
@@ -102,8 +112,9 @@ select t.*,
               case when t.deals_signed > 0 then 'Signed deal, not yet paid (' || t.deals_signed || ')' end,
               case when t.lines_bought > 0 then 'Line closed as bought from us, no deal on record' end,
               case when t.lines_standing > 0 then 'Standing demand (' || t.lines_standing || ')'
-                   when t.lines_asked > t.lines_bought and t.has_contact then
-                     'Asked us for ' || (t.lines_asked - t.lines_bought) || ' line' || case when t.lines_asked - t.lines_bought > 1 then 's' else '' end end)
+                   when t.products_asked > 0 and t.has_contact then
+                     'Asked us ' || t.requests_asked || case when t.requests_asked = 1 then ' time, ' else ' times, ' end
+                     || t.products_asked || case when t.products_asked = 1 then ' product' else ' products' end end)
   end as evidence_reason
 from tiered t;
 -- rule:end

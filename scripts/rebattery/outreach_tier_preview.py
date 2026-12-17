@@ -18,10 +18,14 @@ evidence, so check those rows by hand.
 Output is CSV, one row per company whose tier changes (--all: every company with a tier). A tier matrix and the counts go
 to stderr.
 
-  outreach_tier_preview.py --dsn postgres://.../denchclaw --out /tmp/tier_preview.csv
+The database comes from DENCH_CRM_DSN (like the other CRM scripts), so a password stays out of the process list; --dsn
+overrides it.
+
+  DENCH_CRM_DSN=postgres://.../denchclaw outreach_tier_preview.py --out /tmp/tier_preview.csv
 """
 import argparse
 import csv
+import os
 import re
 import sys
 from collections import Counter
@@ -123,12 +127,15 @@ def summarise(rows, out=sys.stderr):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--dsn", required=True, help="postgres DSN of the CRM (read only use)")
+    ap.add_argument("--dsn", default=os.environ.get("DENCH_CRM_DSN"),
+                    help="postgres DSN of the CRM, read only use (default: env DENCH_CRM_DSN)")
     ap.add_argument("--out", help="CSV file; default stdout")
     ap.add_argument("--all", action="store_true", help="every company with a tier, not only the ones that move")
     ap.add_argument("--source", choices=["auto", "view", "file"], default="auto",
                     help="rule from the database view, from the migration file, or the view when present (default)")
     args = ap.parse_args(argv)
+    if not args.dsn:
+        ap.error("set DENCH_CRM_DSN (or pass --dsn)")
 
     import psycopg2
     conn = psycopg2.connect(args.dsn)

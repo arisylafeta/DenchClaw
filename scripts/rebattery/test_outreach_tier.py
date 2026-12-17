@@ -44,15 +44,25 @@ def company(cur, contact=True, location=True, tier=None, manual=False, **columns
     return cid
 
 
-def listing(cur, owner, kind="demand", demand_status="open", reason=None, standing=False, closed_reason=None):
+def request(cur, owner, basis="stated"):
+    """A request header with the basis set on it (crm_demand_requests.basis, not the line's spec)."""
+    rid = None
+    extra = {"researched": ("evidence_url", "https://example.com/page"), "inferred": ("evidence_quote", "they run a fleet")}.get(basis)
+    cols = ["ref", "company_id", "channel", "basis"] + ([extra[0]] if extra else [])
+    vals = [uid("W-T"), owner, "research" if basis == "researched" else "email", basis] + ([extra[1]] if extra else [])
+    cur.execute(f"insert into crm_demand_requests ({', '.join(cols)}) values ({', '.join(['%s'] * len(cols))}) returning id", vals)
+    return cur.fetchone()[0]
+
+
+def listing(cur, owner, kind="demand", demand_status="open", reason=None, standing=False, closed_reason=None, request_id=None):
     lid = uid("tier_l")
     status = "open" if demand_status == "open" or kind == "supply" else "closed"
     closed = closed_reason or (reason if status == "closed" else None)
     spec = {"intent": "standing", "basis": "stated"} if standing else {"intent": "request"}
     cur.execute("""insert into crm_bulk_listings (id, kind, party, company_id, summary, status, closed_reason, spec, context, demand_status,
-                     demand_status_reason) values (%s, %s, 'Tier test', %s, 'Toyota Proace 50 kWh packs', %s, %s, %s::jsonb, '{}'::jsonb, %s, %s)""",
+                     demand_status_reason, request_id) values (%s, %s, 'Tier test', %s, 'Toyota Proace 50 kWh packs', %s, %s, %s::jsonb, '{}'::jsonb, %s, %s, %s)""",
                 (lid, kind, owner, status, closed, json.dumps(spec), demand_status if kind == "demand" else None,
-                 reason if demand_status in ("not_filled", "archived") else None))
+                 reason if demand_status in ("not_filled", "archived") else None, request_id))
     return lid
 
 
@@ -183,7 +193,7 @@ def test_an_ordinary_open_line_is_d3_and_needs_a_contact(cur):
     contactable, unreachable = company(cur), company(cur, contact=False)
     listing(cur, contactable)
     listing(cur, unreachable)
-    assert evidence(cur, contactable) == ("D3", "Asked us for 1 line")
+    assert evidence(cur, contactable) == ("D3", "Asked us 1 time, 1 product")
     assert tier_of(cur, unreachable) is None
 
 
@@ -199,6 +209,55 @@ def test_a_line_closed_as_bought_with_no_deal_is_d2_and_says_so(cur):
     buyer = company(cur)
     listing(cur, buyer, demand_status="filled", closed_reason="bought_from_us")
     assert evidence(cur, buyer) == ("D2", "Line closed as bought from us, no deal on record")
+
+
+def test_an_archived_duplicate_that_kept_bought_from_us_is_not_a_fill(cur):
+    buyer = company(cur)
+    listing(cur, buyer, demand_status="archived", reason="duplicate", closed_reason="bought_from_us")
+    assert tier_of(cur, buyer) is None
+
+
+def test_the_reason_counts_requests_and_products_not_lines(cur):
+    one, two = company(cur), company(cur)
+    request_id = request(cur, one)
+    for _ in range(3):
+        listing(cur, one, request_id=request_id)
+    for _ in range(2):
+        listing(cur, two)
+    assert evidence(cur, one) == ("D3", "Asked us 1 time, 3 products")
+    assert evidence(cur, two) == ("D3", "Asked us 2 times, 2 products")
+
+
+# Only stated demand counts (principle 3) -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("basis", ["researched", "inferred"])
+def test_a_researched_or_inferred_request_raises_no_tier(cur, basis):
+    # lines are made open on purpose (the insert trigger would archive them): a later update can reopen one
+    for kind in ("ordinary", "standing", "repeat", "bought", "closed_not_filled"):
+        buyer = company(cur)
+        rid = request(cur, buyer, basis)
+        if kind == "bought":
+            listing(cur, buyer, demand_status="filled", closed_reason="bought_from_us", request_id=rid)
+        elif kind == "closed_not_filled":
+            listing(cur, buyer, demand_status="not_filled", reason="lapsed", closed_reason="expired", request_id=rid)
+        else:
+            line = listing(cur, buyer, standing=(kind == "standing"), request_id=rid)
+            if kind == "repeat":
+                cur.execute("update crm_bulk_listings set repeat = true, repeat_quote = 'monthly' where id = %s", (line,))
+        assert tier_of(cur, buyer) is None, (basis, kind)
+
+
+def test_a_stated_line_beside_a_researched_one_counts_only_the_stated_one(cur):
+    buyer = company(cur)
+    listing(cur, buyer, standing=True, request_id=request(cur, buyer, "researched"))
+    assert tier_of(cur, buyer) is None
+    listing(cur, buyer, request_id=request(cur, buyer, "stated"))
+    assert evidence(cur, buyer) == ("D3", "Asked us 1 time, 1 product")
+
+
+def test_the_standing_rule_is_the_one_in_143(cur):
+    cur.execute("select pg_get_viewdef('crm_outreach_tier_evidence_v'::regclass)")
+    assert "demand_is_standing" in cur.fetchone()[0]
 
 
 def test_a_key_account_is_d2_with_contact_and_location_else_d3(cur):
