@@ -296,11 +296,13 @@ def fetch_rows(cur, sql, args=()):
 
 
 def snapshot(cur, skip=()):
-    """Counts and checksums of what the backfill must not change: wants (whole rows but their timestamps), activity and
+    """Counts and checksums of what the backfill must not change: wants (whole rows but their timestamps and the order of source_refs), activity and
     the legacy demand fields. skip: demand rows a reviewed split rewrites or makes, whose wants change by design."""
     skip = list(skip)
     cur.execute("""select (select count(*) from buyer_interest where demand_id is null or demand_id <> all(%(skip)s)),
-                          (select md5(coalesce(string_agg((to_jsonb(b) - 'created_at' - 'updated_at')::text, ',' order by id), ''))
+                          (select md5(coalesce(string_agg((to_jsonb(b) - 'created_at' - 'updated_at' - 'source_refs')::text
+                                  -- the sync may reorder source_refs; the set of refs is what counts
+                                  || (select coalesce(string_agg(r, ',' order by r), '') from unnest(b.source_refs) r), ',' order by id), ''))
                              from buyer_interest b where demand_id is null or demand_id <> all(%(skip)s)),
                           (select count(*) from crm_bulk_listing_activity),
                           (select md5(string_agg(id || status || coalesce(closed_reason, '') || spec::text || context::text
