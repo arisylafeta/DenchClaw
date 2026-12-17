@@ -9,7 +9,7 @@
 // missing, because a disputed figure must not decide who is ruled out.
 import type { KeyFormat, ProductKey, ProductLine } from "./product-key";
 import { activityFit, RESEARCH_POLICY } from "./research-policy";
-import { compareFit, freshnessOf, isGenericLine, type BuyerStanding } from "./ranking";
+import { compareFit, freshnessOf, isGenericLine, isStatedKind, RESEARCHED_LABEL, type BuyerStanding } from "./ranking";
 import { broaderKeysFor, CELL_FORMATS, CYLINDRICAL_SIZES, normalCellFormat, productKeyLevel, type CellFormat, type ProductFacts } from "./product-key-for";
 
 export type SupplyFacts = {
@@ -1043,7 +1043,7 @@ function linePrice(line: BuyerLine): string[] {
 export function lineText(line: BuyerLine, asOf: string): string {
   // An ask that has closed is history ("Asked before"); a researched want is never worded as the buyer's own ask.
   const label = line.closedOn ? (line.kind === "bought" ? "Bought before" : "Asked before")
-    : line.kind === "inferred" ? "Researched, not stated by the buyer" : (LINE_KIND_LABEL[line.kind] ?? line.kind);
+    : !isStatedKind(line.kind) ? RESEARCHED_LABEL : (LINE_KIND_LABEL[line.kind] ?? line.kind);
   const product = lineProduct(line);
   const when = line.closedOn ? `closed ${shortDate(line.closedOn, asOf)}`
     : line.kind === "saved_search" ? `active since ${shortDate(line.firstSeen, asOf)}` : shortDate(line.lastSeen, asOf);

@@ -23,7 +23,11 @@
 -- nightly sweep: readers already ignore an expired line, the sweep deletes it. The nightly demand check (demand-tracker.ts,
 -- checkOpenWants "all") calls it; there is no cron entry here.
 --
--- A line under a researched or inferred request header is dropped, never written as a want (basis, 143).
+-- A line under a researched or inferred request header is dropped, never written as a want. The request's basis column
+-- (143) decides it, through demand_basis_is_stated() below, which the matches read too. The backfill (143 and its
+-- script) already makes a legacy spec.basis "estimated" a researched request, so this sync repeats no such rule: apply
+-- 143, run the backfill, then 144 and 145. Before the backfill an estimated line still reads as stated.
+-- Standing, the buyer's last confirmation and dates come from demand_is_standing, demand_last_confirmed and demand_date (143).
 -- A sync failure still goes to buyer_interest_sync_errors through the trigger and never breaks the parent write.
 -- Existing lines are not touched until their request is synced again: run scripts/rebattery/backfill_buyer_interest.py
 -- (preview first, --i-have-approval on production) to bring them in line. Needs migration 143. Additive and idempotent;
@@ -39,6 +43,12 @@ do $$ begin
   end if;
 end $$;
 create index if not exists buyer_interest_closed_expiry_idx on buyer_interest (expires_on) where closed_on is not null;
+
+-- The one test for "the buyer said it": a request without a basis is an old stated row. Used by the wants sync and by
+-- the matches (demand_v.basis through this function), so no reader repeats it.
+create or replace function demand_basis_is_stated(basis text) returns boolean language sql immutable as $$
+  select coalesce(basis, 'stated') = 'stated'
+$$;
 
 -- How long a closed request is remembered as "asked before".
 create or replace function buyer_interest_asked_before_until(p_closed_on date) returns date
@@ -106,8 +116,8 @@ begin
 
   first_d := coalesce(row_.observed_on, row_.created_at::date, current_date);
   -- The buyer's own dates only: the spec's confirmation, the line's last confirmation and a repeat confirmation.
-  last_d := greatest(first_d, coalesce(buyer_interest_first_text(row_.spec->'confirmed_on')::date, first_d),
-    coalesce(row_.last_confirmed_on, first_d), coalesce(row_.repeat_confirmed_on, first_d));
+  last_d := greatest(first_d, demand_last_confirmed(row_.observed_on, row_.spec, row_.context),
+    row_.last_confirmed_on, row_.repeat_confirmed_on);
 
   qty := buyer_interest_number(row_.spec->'volume');
   unit := nullif(btrim(coalesce(row_.spec->>'volume_unit', '')), '');
@@ -115,8 +125,7 @@ begin
   currency_v := nullif(btrim(coalesce(row_.spec->>'price_currency', '')), '');
   price_unit_v := nullif(btrim(coalesce(row_.spec->>'price_unit', '')), '');
   price_basis_v := case when price_v is null then null else 'target' end;
-  needed := case when coalesce(row_.spec->>'needed_by', '') ~ '^\d{4}-\d{2}-\d{2}$'
-    then (row_.spec->>'needed_by')::date end;
+  needed := demand_date(row_.spec->>'needed_by');
   refs := array_remove(array[row_.source_id, 'crm:' || row_.id]::text[], null);
 
   -- What the line is now, in the v2 words (143). A row whose status was never set reads through its legacy fields.
@@ -124,14 +133,12 @@ begin
     from demand_status_from_legacy(row_.status, row_.closed_reason) d;
   v2_status := coalesce(row_.demand_status, v2_status);
   v2_reason := coalesce(row_.demand_status_reason, v2_reason);
-  -- Standing demand: Repeat, or a standing ask not yet reviewed for Repeat (the same test as demand_v.standing).
-  is_standing := row_.repeat or coalesce(row_.spec->>'intent', '') = 'standing';
+  is_standing := demand_is_standing(row_.repeat, row_.spec);
 
   -- A request the buyer did not state (researched or inferred, the request header's basis) is never a want of theirs:
   -- no ask, standing or asked-before line. Researched interest reaches matching as kind inferred, by its own path.
-  -- Read through jsonb so the sync also runs before the basis column exists.
-  select to_jsonb(r)->>'basis' into basis_ from crm_demand_requests r where r.id = row_.request_id;
-  if coalesce(basis_, 'stated') <> 'stated' then
+  select r.basis into basis_ from crm_demand_requests r where r.id = row_.request_id;
+  if not demand_basis_is_stated(basis_) then
     delete from buyer_interest where demand_id = row_.id and ownership = 'synced';
     return;
   end if;

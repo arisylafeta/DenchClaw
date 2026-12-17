@@ -76,6 +76,19 @@ async function loadStanding(companyIds: string[]): Promise<Map<string, { keyAcco
   return new Map(rows.map((row) => [row.id, { keyAccount: row.key_account, dTier: row.d_tier, fills: row.fills }]));
 }
 
+/**
+ * What demand_v (migration 143, 145) says about each line: whether the buyer stated it, whether it is standing demand,
+ * its short source label and the buyer's last word. The rules live in SQL, so no reader decides them again here.
+ */
+type LineSource = { stated: boolean; standing: boolean; source: string | null; lastConfirmed: string | null };
+async function loadLineSources(lineIds: string[]): Promise<Map<string, LineSource>> {
+  if (!lineIds.length) { return new Map(); }
+  const rows = await queryPg<{ id: string; stated: boolean; standing: boolean; source: string | null; last_confirmed_on: string | null }>(
+    `select id, demand_basis_is_stated(basis) as stated, standing, source, last_confirmed_on::text
+     from demand_v where id = any($1::text[])`, [lineIds]);
+  return new Map(rows.map((row) => [row.id, { stated: row.stated, standing: row.standing, source: row.source, lastConfirmed: row.last_confirmed_on }]));
+}
+
 /** The buyer pool: the buy box, or (with lines on) a current line of any kind but a decline. */
 export function buyerPoolSql(withLines: boolean): string {
   const lineTest = withLines
@@ -247,6 +260,7 @@ export async function supplyMatchesV2(listingId: string): Promise<MatchesResult 
   // and the buyer, so a part-number ask never sits below a make-only one.
   const entries: { row: MatchRow; keys: FitKeys }[] = [];
   const demandStanding = await loadStanding(demand.map((row) => row.company_id).filter((id): id is string => !!id));
+  const lineSources = await loadLineSources(demand.map((row) => row.id));
   const liveDemandCompanies = new Set<string>();
   const liveDemandNames = new Set<string>();
   for (const row of demand) {
@@ -273,11 +287,13 @@ export async function supplyMatchesV2(listingId: string): Promise<MatchesResult 
     }
     liveDemandNames.add(row.buyer.trim().toLowerCase());
     const gap = gapOf(match.checks);
-    // A standing want is fresh for 3 months after the buyer's last word; an estimated buy box is our research, not their ask.
-    const researched = row.basis === "estimated";
-    const confirmedDays = row.confirmed_on ? (Date.parse(`${asOf}T00:00:00Z`) - Date.parse(`${day(row.confirmed_on)}T00:00:00Z`)) / 864e5 : Infinity;
+    // A standing want is fresh for 3 months after the buyer's last word; a line the buyer did not state is our research.
+    const info = lineSources.get(row.id);
+    const researched = info ? !info.stated : false;
+    const standing = info?.standing ?? false;
+    const confirmedDays = info?.lastConfirmed ? (Date.parse(`${asOf}T00:00:00Z`) - Date.parse(`${day(info.lastConfirmed)}T00:00:00Z`)) / 864e5 : Infinity;
     const freshness = researched ? FRESHNESS.researched
-      : row.kind === "standing" ? (confirmedDays <= STANDING_FRESH_DAYS ? FRESHNESS.standingConfirmed : FRESHNESS.standingOlder)
+      : standing ? (confirmedDays <= STANDING_FRESH_DAYS ? FRESHNESS.standingConfirmed : FRESHNESS.standingOlder)
       : FRESHNESS.open;
     const keys: FitKeys = { productTier: exactnessOf(requirement, match), freshness, ...(demandStanding.get(row.company_id ?? "") ?? {}) };
     entries.push({ keys, row: {
@@ -285,8 +301,8 @@ export async function supplyMatchesV2(listingId: string): Promise<MatchesResult 
       rank: 0,
       name: row.buyer,
       detail: [row.quantity, row.location, row.needed_by ? `by ${day(row.needed_by)}` : null].filter(Boolean).join(" · ") || null,
-      tags: [researched ? "researched" : row.kind === "standing" ? "standing" : "live ask"],
-      reason: `${researched ? "Researched, not stated by the buyer: wants" : "Wants"} ${row.product_family || row.wants || "this product"}`,
+      tags: [researched ? "researched" : standing ? "standing" : "live ask"],
+      reason: `${researched ? `${info?.source ?? "Researched"}, not stated by the buyer: wants` : "Wants"} ${row.product_family || row.wants || "this product"}`,
       checks: gap ? [gap] : [],
       price: demandPrice(row),
       offer: offers.find(row.company_id, row.person_id, row.buyer),

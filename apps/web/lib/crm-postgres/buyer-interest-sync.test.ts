@@ -40,7 +40,7 @@ describe.skipIf(!TEST_URL)("buyer interest sync", () => {
   const id = (value: string) => `${value}_${run}`;
 
   const in18Months = async () =>
-    (await pg.queryPg<{ d: string }>(`select (current_date + interval '18 months')::date::text as d`))[0].d;
+    (await pg.queryPg<{ d: string }>(`select buyer_interest_asked_before_until(current_date)::text as d`))[0].d;
 
   const lines = async (where: string, params: unknown[] = []) =>
     pg.queryPg<Line>(

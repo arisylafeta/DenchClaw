@@ -202,11 +202,13 @@ class Backfill(unittest.TestCase):
         row_id = f"btd_backfill_{uuid.uuid4().hex[:12]}"
         with self.cursor() as cur:
             cur.execute("""insert into crm_bulk_listings (id, kind, party, summary, status, closed_reason,
-                             company_id, person_id, spec, context, observed_on, source_kind, source_id)
+                             company_id, person_id, spec, context, observed_on, source_kind, source_id, source_url)
                            values (%s, 'demand', 'Backfill Test Buyer', 'backfill test row', %s, %s,
-                             %s, %s, %s::jsonb, '{}'::jsonb, %s::date, %s, %s)""",
+                             %s, %s, %s::jsonb, '{}'::jsonb, %s::date, %s, %s, %s)""",
+                        # a research row makes a researched request, which must name the page it came from (143)
                         (row_id, status, closed_reason, company or self.company, self.person,
-                         __import__("json").dumps(spec or {}), observed_on, source_kind, f"src:{self.tag}:{row_id}"))
+                         __import__("json").dumps(spec or {}), observed_on, source_kind, f"src:{self.tag}:{row_id}",
+                         "https://example.test/research" if source_kind == "research" else None))
             cur.execute("delete from buyer_interest where demand_id = %s", (row_id,))
         self.conn.commit()
         return row_id

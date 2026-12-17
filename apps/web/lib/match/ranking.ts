@@ -47,6 +47,7 @@ export function freshnessOf(line: FreshnessLine, asOf: string): number {
 
 /** True for a want the buyer stated. Inferred lines and dossier research are not, and are labelled as researched. */
 export const isStatedKind = (kind: string) => kind !== "inferred";
+export const RESEARCHED_LABEL = "Researched, not stated by the buyer";
 
 /**
  * A line with no make, model, part number or chemistry names no product ("any pack"): marketplace alerts only, never a
@@ -103,7 +104,7 @@ export function priceGapLabel(sellerEur: number | null, ceilingEur: number | nul
 
 /** How a line is named wherever a match is shown. A researched want is never presented as the buyer's own ask. */
 export function freshnessLabel(line: FreshnessLine & { lastSeen: string }, asOf: string): string {
-  if (!isStatedKind(line.kind)) { return "Researched, not stated by the buyer"; }
+  if (!isStatedKind(line.kind)) { return RESEARCHED_LABEL; }
   const level = freshnessOf(line, asOf);
   if (level === FRESHNESS.open) { return "Open ask"; }
   if (level === FRESHNESS.standingConfirmed) { return "Standing, confirmed within 3 months"; }

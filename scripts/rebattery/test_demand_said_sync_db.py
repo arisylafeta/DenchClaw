@@ -58,7 +58,7 @@ def test_a_request_closed_not_a_fit_for_an_exact_product_is_asked_before_for_18_
     [(kind, ownership, key, make, model, fmt, _kwh_min, first_seen, expires)] = lines(cur, lid)
     assert (kind, ownership, key, make, model, fmt) == ("ask", "synced", "model:bmw-225xe-7.6kwh", "BMW", "225xe", "pack")
     assert str(first_seen) == "2026-11-10"
-    cur.execute("select closed_on, closed_on + interval '18 months' = expires_on from buyer_interest where demand_id = %s", (lid,))
+    cur.execute("select closed_on, buyer_interest_asked_before_until(closed_on) = expires_on from buyer_interest where demand_id = %s", (lid,))
     closed_on, runs_18_months = cur.fetchone()
     assert closed_on is not None and runs_18_months
 
@@ -103,3 +103,32 @@ def test_a_second_request_for_the_same_product_merges_into_the_buyers_line(cur):
     assert (count, str(last_seen), str(expires)) == (1, "2026-11-15", "2027-05-14")
     cur.execute("select count(*) from buyer_interest_sync_errors where source_id = any(%s)", ([first, second],))
     assert cur.fetchone()[0] == 0
+
+
+def test_a_closed_line_under_a_researched_request_writes_no_want_and_a_stated_one_does(cur):
+    # The request's basis column decides (143), through demand_basis_is_stated; nothing reads spec.basis.
+    lid = demand(cur, {"makes": ["BMW"], "model": "225xe", "kwh": 7.6}, "not_a_fit")
+    assert len(lines(cur, lid)) == 1
+    cur.execute("update crm_demand_requests set basis = 'researched', evidence_url = 'https://example.test/x' "
+                "where id = (select request_id from crm_bulk_listings where id = %s)", (lid,))
+    cur.execute("select buyer_interest_sync_demand_row(%s)", (lid,))
+    assert lines(cur, lid) == []
+    cur.execute("update crm_demand_requests set basis = 'stated' where id = (select request_id from crm_bulk_listings where id = %s)", (lid,))
+    cur.execute("select buyer_interest_sync_demand_row(%s)", (lid,))
+    assert len(lines(cur, lid)) == 1
+
+
+def test_a_legacy_estimated_spec_basis_does_not_make_a_line_researched_in_the_sync(cur):
+    # The backfill turns spec.basis "estimated" into a researched request; the sync reads only the request.
+    lid = demand(cur, {"basis": "estimated", "makes": ["BMW"], "model": "225xe", "kwh": 7.6}, None, status="open")
+    cur.execute("select r.basis from crm_demand_requests r join crm_bulk_listings l on l.request_id = r.id where l.id = %s", (lid,))
+    assert cur.fetchone()[0] == "stated"
+    assert [row[0] for row in lines(cur, lid)] == ["ask"]
+
+
+def test_the_buyers_last_word_and_the_needed_by_date_come_from_the_shared_helpers(cur):
+    lid = demand(cur, {"makes": ["BMW"], "model": "225xe", "kwh": 7.6, "needed_by": "2099-01-31T00:00:00Z",
+                       "confirmed_on": "2026-12-01T09:00:00Z"}, None, status="open")
+    cur.execute("select last_seen, expires_on from buyer_interest where demand_id = %s", (lid,))
+    last_seen, expires = cur.fetchone()
+    assert (str(last_seen), str(expires)) == ("2026-12-01", "2099-01-31")  # timestamps parse, as demand_date does

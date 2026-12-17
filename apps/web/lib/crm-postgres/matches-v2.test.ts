@@ -106,6 +106,20 @@ describe.skipIf(!TEST_URL)("matches v2", () => {
       expect(result!.lotKey.open).toBe(false);
     });
 
+    it("labels an ask the buyer did not state from the request's basis and source, and ranks it last", async () => {
+      const set = (basis: string) => pg.queryPg(
+        `update crm_demand_requests set basis = $1, evidence_url = coalesce(evidence_url, 'https://synthetic.test/page')
+         where id = (select request_id from crm_bulk_listings where id = 'p4_dem_1')`, [basis]);
+      await set("researched");
+      try {
+        const row = (await supplyV2.supplyMatchesV2("p4_sup_1"))!.rows.find((r) => r.key === "demand:p4_dem_1")!;
+        expect(row.tags).toEqual(["researched"]);
+        expect(row.reason).toMatch(/^Researched: synthetic\.test, not stated by the buyer: wants /);
+      } finally { await set("stated"); }
+      const stated = (await supplyV2.supplyMatchesV2("p4_sup_1"))!.rows.find((r) => r.key === "demand:p4_dem_1")!;
+      expect(stated.tags).toEqual(["live ask"]);
+    });
+
     it("puts the live ask first, tagged and with the gap as its check line", async () => {
       const result = await supplyV2.supplyMatchesV2("p4_sup_1");
       const first = result!.rows[0];
