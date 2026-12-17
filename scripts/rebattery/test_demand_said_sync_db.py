@@ -1,4 +1,5 @@
-"""Migration 117: a request closed not_a_fit or offer_reply writes a 'Said' (interest) want; other closes write nothing.
+"""Migration 117 and 145: a request closed offer_reply (or not_a_fit for a broad product) writes a 'Said' (interest) want;
+not_a_fit for an exact product is asked before; other archived closes write nothing.
 
 Runs only against the disposable CRM test database (scripts/rebattery/crm-test-db.sh up), which has every migration.
 """
@@ -51,11 +52,21 @@ def lines(cur, lid):
     return cur.fetchall()
 
 
-def test_a_request_closed_not_a_fit_writes_a_said_line_that_expires_in_180_days(cur):
-    # Sapo: a marketplace sourcing request for a BMW 225xe 7.6 kWh pack, SoH above 90%.
+def test_a_request_closed_not_a_fit_for_an_exact_product_is_asked_before_for_18_months(cur):
+    # Sapo: a marketplace sourcing request for a BMW 225xe 7.6 kWh pack, SoH above 90%. Migration 145: asked before.
     lid = demand(cur, {"makes": ["BMW"], "model": "225xe", "kwh": 7.6, "min_soh": 90, "formats": ["Packs"]}, "not_a_fit")
     [(kind, ownership, key, make, model, fmt, _kwh_min, first_seen, expires)] = lines(cur, lid)
-    assert (kind, ownership, key, make, model, fmt) == ("interest", "mastered", "model:bmw-225xe-7.6kwh", "BMW", "225xe", "pack")
+    assert (kind, ownership, key, make, model, fmt) == ("ask", "synced", "model:bmw-225xe-7.6kwh", "BMW", "225xe", "pack")
+    assert str(first_seen) == "2026-11-10"
+    cur.execute("select closed_on, closed_on + interval '18 months' = expires_on from buyer_interest where demand_id = %s", (lid,))
+    closed_on, runs_18_months = cur.fetchone()
+    assert closed_on is not None and runs_18_months
+
+
+def test_a_request_closed_not_a_fit_for_a_broad_product_stays_a_said_line_for_180_days(cur):
+    lid = demand(cur, {"makes": ["BMW"], "formats": ["Packs"]}, "not_a_fit")
+    [(kind, ownership, _key, _make, _model, _fmt, _kwh_min, first_seen, expires)] = lines(cur, lid)
+    assert (kind, ownership) == ("interest", "mastered")
     assert str(first_seen) == "2026-11-10"
     assert str(expires) == "2027-05-09"  # observed_on + 180 days
 
@@ -73,11 +84,11 @@ def test_closes_that_are_not_interest_write_nothing(cur):
         assert lines(cur, lid) == [], reason
 
 
-def test_an_open_request_stays_an_ask_and_closing_it_not_a_fit_turns_it_into_interest(cur):
+def test_an_open_request_stays_an_ask_and_closing_it_not_a_fit_makes_it_asked_before(cur):
     lid = demand(cur, {"makes": ["Kia"], "model": "Niro", "kwh": 64}, None, status="open")
     assert [row[0] for row in lines(cur, lid)] == ["ask"]
     cur.execute("update crm_bulk_listings set status = 'closed', closed_reason = 'not_a_fit' where id = %s", (lid,))
-    assert [row[:3] for row in lines(cur, lid)] == [("interest", "mastered", "model:kia-niro-64kwh")]
+    assert [row[:3] for row in lines(cur, lid)] == [("ask", "synced", "model:kia-niro-64kwh")]
     cur.execute("update crm_bulk_listings set closed_reason = 'duplicate' where id = %s", (lid,))
     assert lines(cur, lid) == []
 
