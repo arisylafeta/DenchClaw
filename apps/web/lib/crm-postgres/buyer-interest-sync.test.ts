@@ -39,6 +39,9 @@ describe.skipIf(!TEST_URL)("buyer interest sync", () => {
   const run = Math.random().toString(36).slice(2, 8);
   const id = (value: string) => `${value}_${run}`;
 
+  const in18Months = async () =>
+    (await pg.queryPg<{ d: string }>(`select (current_date + interval '18 months')::date::text as d`))[0].d;
+
   const lines = async (where: string, params: unknown[] = []) =>
     pg.queryPg<Line>(
       `select company_id, person_id, kind, ownership, product_key, product_key_level, make, model, format, chemistry,
@@ -113,30 +116,38 @@ describe.skipIf(!TEST_URL)("buyer interest sync", () => {
 
   it("replaces the ask with bought when the demand closes, and with nothing when it ended without us", async () => {
     await listing(id("d3"), "demand", id("buyer2"), {
-      intent: "request", formats: ["Packs"], chemistries: ["NMC"], volume: 2, volume_unit: "packs", needed_by: "2026-12-01",
+      intent: "request", makes: ["Kia"], models: ["Niro"], formats: ["Packs"], volume: 2, volume_unit: "packs", needed_by: "2026-12-01",
     });
     await pg.queryPg(`update crm_bulk_listings set status = 'closed', closed_reason = 'bought_from_us' where id = $1`, [id("d3")]);
-    expect(await lines("demand_id = $1", [id("d3")])).toMatchObject([{ kind: "bought", expires_on: null }]);
+    // Filled: kept as bought for an exact product, with the 18 months running from the close.
+    expect(await lines("demand_id = $1", [id("d3")])).toMatchObject([{ kind: "bought", expires_on: await in18Months() }]);
 
     const other = id("d4");
-    await listing(other, "demand", id("buyer2"), { intent: "request", formats: ["Packs"], chemistries: ["NMC"] });
+    await listing(other, "demand", id("buyer2"), { intent: "request", makes: ["Kia"], models: ["Niro"], formats: ["Packs"] });
     await pg.queryPg(`update crm_bulk_listings set status = 'closed', closed_reason = 'bought_elsewhere' where id = $1`, [other]);
-    // A request that ended without us is not a decline: it writes no Want.
-    expect(await lines("demand_id = $1", [other])).toEqual([]);
+    // A request that ended without us is not a decline: it is asked before, never a declined line.
+    expect(await lines("demand_id = $1", [other])).toMatchObject([{ kind: "ask", expires_on: await in18Months() }]);
+    expect(await lines("demand_id = $1 and closed_on is not null", [other])).toHaveLength(1);
+    // A broad product (chemistry and format) names nothing to ask again about: it is not kept.
+    const broad = id("d4b");
+    await listing(broad, "demand", id("buyer2"), { intent: "request", formats: ["Packs"], chemistries: ["NMC"] });
+    await pg.queryPg(`update crm_bulk_listings set status = 'closed', closed_reason = 'bought_elsewhere' where id = $1`, [broad]);
+    expect(await lines("demand_id = $1", [broad])).toEqual([]);
 
     // Reopening replaces the outcome with the ask again.
     await pg.queryPg(`update crm_bulk_listings set status = 'open', closed_reason = null where id = $1`, [other]);
     expect(await lines("demand_id = $1", [other])).toMatchObject([{ kind: "ask" }]);
   });
 
-  it("keeps an expired ask and sets its expiry rather than turning it into a decision", async () => {
+  it("keeps an expired ask as asked before rather than turning it into a decision", async () => {
     await listing(id("d5"), "demand", id("buyer3"), {
-      intent: "request", formats: ["Packs"], chemistries: ["LFP"], needed_by: "2026-11-30",
+      intent: "request", makes: ["Kia"], models: ["Soul"], formats: ["Packs"], needed_by: "2026-11-30",
     });
     await pg.queryPg(`update crm_bulk_listings set status = 'closed', closed_reason = 'expired' where id = $1`, [id("d5")]);
     const rows = await lines("demand_id = $1", [id("d5")]);
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ kind: "ask", expires_on: "2026-11-30" });
+    // An expired (lapsed) ask is asked before: closed_on says so, and it ages out 18 months after the close.
+    expect(rows[0]).toMatchObject({ kind: "ask", expires_on: await in18Months() });
   });
 
   it("drops the lines for a bookkeeping close (duplicate, moved to a profile, converted to supply)", async () => {
@@ -356,7 +367,7 @@ describe.skipIf(!TEST_URL)("buyer interest sync", () => {
 
   it("keeps the ask, not the old decision, when a row is reopened and then expires", async () => {
     await listing(id("d16"), "demand", id("buyer2"), {
-      intent: "request", formats: ["Packs"], chemistries: ["NMC"], needed_by: "2026-12-01",
+      intent: "request", makes: ["Kia"], models: ["Niro"], formats: ["Packs"], needed_by: "2026-12-01",
     });
     await pg.queryPg(`update crm_bulk_listings set status = 'closed', closed_reason = 'bought_from_us' where id = $1`,
       [id("d16")]);
@@ -369,7 +380,7 @@ describe.skipIf(!TEST_URL)("buyer interest sync", () => {
       [id("d16")]);
     const rows = await lines("demand_id = $1", [id("d16")]);
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ kind: "ask", expires_on: "2026-12-01" });
+    expect(rows[0]).toMatchObject({ kind: "ask", expires_on: await in18Months() });
   });
 
   it("keeps a NULL expiry NULL when a Said line merges into an existing mastered line", async () => {
@@ -542,7 +553,7 @@ describe.skipIf(!TEST_URL)("buyer interest sync", () => {
   describe("sync rules (migration 120)", () => {
     const stateOf = (spec: Record<string, unknown>) => ({ intent: "request", formats: ["Packs"], chemistries: ["NMC"], ...spec });
 
-    it("writes no Want for no_longer_needed, keeps bought_from_us, a Said for not_a_fit and offer_reply, and the expired ask", async () => {
+    it("keeps a closed broad request only as a Said line (not_a_fit, offer_reply), never as asked before", async () => {
       const results: Record<string, string[]> = {};
       for (const reason of ["no_longer_needed", "bought_elsewhere", "bought_from_us", "not_a_fit", "offer_reply", "expired"]) {
         const did = id(`rule_${reason}`);
@@ -550,7 +561,8 @@ describe.skipIf(!TEST_URL)("buyer interest sync", () => {
         results[reason] = (await lines("demand_id = $1", [did])).map((row) => row.kind);
       }
       expect(results).toEqual({
-        no_longer_needed: [], bought_elsewhere: [], bought_from_us: ["bought"], not_a_fit: ["interest"], offer_reply: ["interest"], expired: ["ask"],
+        // A broad product (a make alone) is not kept as asked before; Said lines are unchanged.
+        no_longer_needed: [], bought_elsewhere: [], bought_from_us: [], not_a_fit: ["interest"], offer_reply: ["interest"], expired: [],
       });
     });
 
@@ -616,7 +628,7 @@ describe.skipIf(!TEST_URL)("buyer interest sync", () => {
       expect((await lines("demand_id = $1", [other])).map((row) => row.kind)).toEqual(["ask"]);
       await pg.queryPg(`update crm_bulk_listings set status = 'closed', closed_reason = 'bought_from_us' where id = $1`, [did]);
       // The bought key was removed from the offer's source only: the request's own bought line is a different source.
-      expect((await lines("demand_id = $1", [did])).map((row) => row.kind)).toEqual(["bought"]);
+      expect(await lines("demand_id = $1", [did])).toEqual([]);  // broad: not kept once filled
       await pg.queryPg(`update crm_bulk_listings set status = 'closed', closed_reason = 'not_a_fit' where id = $1`, [did]);
       expect((await lines("demand_id = $1", [did])).map((row) => row.kind)).toEqual(["interest"]);
 
@@ -683,21 +695,24 @@ describe.skipIf(!TEST_URL)("buyer interest sync", () => {
       expect(await keysOf(did)).toEqual([]);
     });
 
-    it("writes no model line when a list request closes as no_longer_needed", async () => {
+    it("keeps a model line per model, as asked before, when a list request closes as no_longer_needed", async () => {
       const did = id("m121_closed");
       await listing(did, "demand", id("buyer4"), { intent: "request", makes: ["Kia"], formats: ["Packs"], models: ["e-Niro", "Soul"] },
         { status: "closed", reason: "no_longer_needed" });
-      expect(await keysOf(did)).toEqual([]);
+      const until = await in18Months();
+      expect(await keysOf(did)).toEqual(["model:kia-niro", "model:kia-soul"]);
+      expect((await lines("demand_id = $1", [did])).every((row) => row.kind === "ask" && row.expires_on === until)).toBe(true);
     });
 
-    it("keeps a Said line per model when a list request closes as not_a_fit (117)", async () => {
+    it("keeps an asked-before line per model when a list request closes as not_a_fit (was a Said line, 117)", async () => {
       const did = id("m121_said");
       await listing(did, "demand", id("buyer4"), { intent: "request", makes: ["Kia"], formats: ["Packs"], models: ["e-Niro", "Soul"] },
         { status: "closed", reason: "not_a_fit", observedOn: "2026-11-01" });
       const rows = await lines("demand_id = $1", [did]);
       expect(rows.map((row) => `${row.kind}/${row.ownership}/${row.product_key}`)).toEqual(
-        ["interest/mastered/model:kia-niro", "interest/mastered/model:kia-soul"]);
-      expect(rows.every((row) => row.expires_on === "2027-04-30")).toBe(true);
+        ["ask/synced/model:kia-niro", "ask/synced/model:kia-soul"]);
+      const until = await in18Months();
+      expect(rows.every((row) => row.expires_on === until)).toBe(true);
     });
 
     it("pairs each model with its own kWh in one text", async () => {
@@ -1026,4 +1041,74 @@ describe.skipIf(!TEST_URL)("buyer interest sync", () => {
       expect(rows.map((row) => row.kind)).toEqual(["bought", "bought"]);
     });
   });
+
+  describe("history and standing demand (migration 145)", () => {
+    const exact = (spec: Record<string, unknown> = {}) => ({ intent: "request", makes: ["Kia"], models: ["Niro"], formats: ["Packs"], ...spec });
+
+    it("writes an open standing line as kind standing, and a Repeat line the same", async () => {
+      const a = id("h_stand");
+      await listing(a, "demand", id("buyer1"), exact({ intent: "standing" }));
+      expect(await lines("demand_id = $1", [a])).toMatchObject([{ kind: "standing", ownership: "mastered", expires_on: null }]);
+      const b = id("h_repeat");
+      await listing(b, "demand", id("buyer2"), exact());
+      expect((await lines("demand_id = $1", [b])).map((row) => row.kind)).toEqual(["ask"]);
+      await pg.queryPg(`update crm_bulk_listings set repeat = true, repeat_quote = 'every month' where id = $1`, [b]);
+      expect((await lines("demand_id = $1", [b])).map((row) => row.kind)).toEqual(["standing"]);
+    });
+
+    it("moves last_seen with the buyer's last confirmation, not with a later edit", async () => {
+      const a = id("h_conf");
+      await listing(a, "demand", id("buyer3"), exact({ intent: "standing" }), { observedOn: "2026-06-01" });
+      await pg.queryPg(`update crm_bulk_listings set last_confirmed_on = '2026-11-20' where id = $1`, [a]);
+      expect((await lines("demand_id = $1", [a]))[0].last_seen).toBe("2026-11-20");
+    });
+
+    it("keeps the close date through a later edit, so the 18 months run from the close", async () => {
+      const a = id("h_date");
+      await listing(a, "demand", id("buyer1"), exact());
+      await pg.queryPg(`update crm_bulk_listings set status = 'closed', closed_reason = 'expired' where id = $1`, [a]);
+      await pg.queryPg(`update crm_bulk_listing_activity set occurred_at = '2026-01-10' where bulk_listing_id = $1 and data->>'status' = 'closed'`, [a]);
+      await pg.queryPg(`update buyer_interest set closed_on = '2026-01-10', expires_on = '2027-07-10' where demand_id = $1`, [a]);
+      await pg.queryPg(`update crm_bulk_listings set summary = summary || ' edited' where id = $1`, [a]);
+      expect(await lines("demand_id = $1", [a])).toMatchObject([{ kind: "ask", expires_on: "2027-07-10" }]);
+    });
+
+    it("does not write a line for a request closed more than 18 months ago", async () => {
+      const a = id("h_old");
+      await listing(a, "demand", id("buyer2"), exact());
+      await pg.queryPg(`update crm_bulk_listings set status = 'closed', closed_reason = 'expired' where id = $1`, [a]);
+      await pg.queryPg(`update crm_bulk_listing_activity set occurred_at = '2025-01-10' where bulk_listing_id = $1 and data->>'status' = 'closed'`, [a]);
+      await pg.queryPg(`delete from buyer_interest where demand_id = $1`, [a]);
+      await pg.queryPg(`select buyer_interest_sync_demand_row($1)`, [a]);
+      expect(await lines("demand_id = $1", [a])).toEqual([]);
+    });
+
+    it("the nightly sweep deletes only closed demand history past its expiry", async () => {
+      const closed = id("h_sweep");
+      await listing(closed, "demand", id("buyer3"), exact());
+      await pg.queryPg(`update crm_bulk_listings set status = 'closed', closed_reason = 'expired' where id = $1`, [closed]);
+      const open = id("h_sweep_open");
+      await listing(open, "demand", id("buyer3"), exact({ makes: ["Kia"], models: ["Soul"], needed_by: "2020-01-01" }));
+      const far = (await pg.queryPg<{ d: string }>(`select (current_date + interval '19 months')::date::text as d`))[0].d;
+      const [{ gone }] = await pg.queryPg<{ gone: number }>(`select buyer_interest_age_demand_lines($1::date) as gone`, [far]);
+      expect(gone).toBeGreaterThanOrEqual(1);
+      expect(await lines("demand_id = $1", [closed])).toEqual([]);
+      // An open ask is never swept, even when its needed-by date has passed.
+      expect((await lines("demand_id = $1", [open])).map((row) => row.kind)).toEqual(["ask"]);
+    });
+
+    it("never touches a decline when its request closes", async () => {
+      const lid = id("h_dec_sup");
+      await listing(lid, "supply", null, { makes: ["Kia"], models: ["Niro"], formats: ["Packs"] });
+      const offerId = id("h_dec_off");
+      await pg.queryPg(`insert into crm_bulk_offers (id, bulk_listing_id, role, company_id, name, stage, declined_reason)
+        values ($1, $2, 'counterparty', $3, 'Decliner', 'declined', 'price too high')`, [offerId, lid, id("buyer4")]);
+      const a = id("h_dec_demand");
+      await listing(a, "demand", id("buyer4"), exact());
+      await pg.queryPg(`update crm_bulk_listings set status = 'closed', closed_reason = 'no_longer_needed' where id = $1`, [a]);
+      expect(await lines("offer_id = $1", [offerId])).toMatchObject([{ kind: "declined", decline_reason: "price too high" }]);
+      expect(await lines("demand_id = $1", [a])).toMatchObject([{ kind: "ask" }]);
+    });
+  });
+
 });
