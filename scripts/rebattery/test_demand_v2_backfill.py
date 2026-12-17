@@ -1,0 +1,228 @@
+"""Demand v2 (migration 143 and demand_v2_backfill.py): requests and lines, v2 status, size, personas.
+
+The rule tests run anywhere. The database tests run only against the disposable CRM test database
+(scripts/rebattery/crm-test-db.sh up), which loads every migration, 143 included.
+"""
+import json
+import os
+import uuid
+
+import pytest
+
+import demand_v2_backfill as bf
+
+DB = os.environ.get("BULK_TRADES_TEST_DATABASE_URL")
+needs_db = pytest.mark.skipif(not DB, reason="needs BULK_TRADES_TEST_DATABASE_URL")
+
+
+# Rules --------------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text, expected", [
+    ("1 pack", (1, 1, "packs", "one")),
+    ("100-200 packs, one combined lot", (100, 200, "packs", "range")),
+    ("More than 10 units", (10, None, "packs", "range")),
+    ("up to 50 modules", (None, 50, "modules", "range")),
+    ("677,430 cells, one-off, 54 pallets", (677430, 677430, "cells", "one")),
+    ("1 MWh", (1, 1, "MWh", "one")),
+    ("Monthly: 50 LFP EV packs after a 2-pack pilot", (None, None, "packs", "several")),
+    ("92-102 packs across 5 lines", (None, None, "packs", "several")),
+    ("not stated", (None, None, None, "missing")),
+    ("several packs", (None, None, None, "missing")),
+])
+def test_quantity_reads_one_ask_and_leaves_the_rest_for_a_person(text, expected):
+    assert bf.parse_quantity(text) == expected
+
+
+def test_kwh_reads_thousands_and_decimal_commas():
+    assert bf.text_kwh("Tesla Megapack 2,503 kWh (TG121316003550)") == 2503
+    assert bf.text_kwh("VAG modules, 6,35 kWh") == 6.35
+    assert bf.text_kwh("Leaf 40 kWh and Zoe 41 kWh") is None  # two figures: no single unit
+
+
+def company(category=None, segment=None, activities=(), specialisms=(), dossier=None):
+    return dict(buyer_category=category, segment=segment, specialisms=list(specialisms), buyer_dossier=dossier,
+                buyer_profile={"activities": list(activities)})
+
+
+def test_persona_clean_from_category_and_segment():
+    assert bf.persona_for(company("EV Converter", "EV conversion"))[:2] == ("ev_conversion", "clean")
+    assert bf.persona_for(company("Repurposer", "Pack builder"))[:2] == ("pack_builder", "clean")
+
+
+def test_persona_tie_broken_by_activities_else_left_for_a_person():
+    assert bf.persona_for(company("BESS Integrator", activities=["integrates_storage", "trades_used_batteries"]))[1] == "ambiguous"
+    assert bf.persona_for(company("BESS Integrator", dossier='buyer_type: "integrator"'))[1] == "ambiguous"
+    assert bf.persona_for(company("Repurposer", activities=[{"value": "builds_packs_from_cells"}]))[:2] == ("pack_builder", "tie_broken")
+    assert bf.persona_for(company("EV Converter", "Trader / broker"))[:2] == (None, "conflict")
+
+
+def test_recyclers_and_dismantlers_get_no_persona():
+    assert bf.persona_for(company(None, "Salvage / dismantler"))[:2] == (None, "not_a_buyer")
+    assert bf.persona_for(company("Recycler", "Recycler"))[:2] == (None, "not_a_buyer")
+    assert bf.persona_for(company("Other / Adjacent", "Industrial / marine"))[:2] == ("other", "other")
+    assert bf.persona_for(company())[:2] == (None, "none")
+
+
+def test_catalogue_has_a_row_per_model_and_per_nominal_kwh():
+    ids = {r["id"] for r in bf.catalogue_rows()}
+    assert "pack:nissan-leaf" in ids
+    assert "pack:nissan-leaf-40kwh" in ids
+    assert "pack:hyundai-kona-64kwh" in ids
+
+
+# Database -----------------------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def cur():
+    import psycopg2
+    conn = psycopg2.connect(DB)
+    cursor = conn.cursor()
+    yield cursor
+    conn.rollback()
+    conn.close()
+
+
+def new_company(cur, **fields):
+    cid = f"v2_co_{uuid.uuid4().hex[:8]}"
+    cols = ["id", "name"] + list(fields)
+    cur.execute(f"insert into crm_companies ({', '.join(cols)}) values ({', '.join(['%s'] * len(cols))})",
+                [cid, "V2 test buyer"] + list(fields.values()))
+    return cid
+
+
+def new_demand(cur, company_id, summary="Tesla Model S 90 kWh battery pack", quantity="1 pack", status="open",
+               reason=None, spec=None, context=None, source_kind="email", source_label="Email"):
+    lid = f"v2_{uuid.uuid4().hex[:10]}"
+    spec = {"intent": "request", **(spec or {})}
+    cur.execute("""insert into crm_bulk_listings (id, kind, party, company_id, summary, quantity, status, closed_reason,
+                     observed_on, source_kind, source_label, spec, context)
+                   values (%s, 'demand', 'V2 test buyer', %s, %s, %s, %s, %s, '2026-12-01', %s, %s, %s::jsonb, %s::jsonb)""",
+                (lid, company_id, summary, quantity, status, reason, source_kind, source_label, json.dumps(spec),
+                 json.dumps(context or {})))
+    return lid
+
+
+def one(cur, sql, args=()):
+    cur.execute(sql, args)
+    return cur.fetchone()
+
+
+@needs_db
+def test_a_new_demand_row_becomes_line_one_of_its_own_request(cur):
+    co = new_company(cur)
+    lid = new_demand(cur, co, context={"owner": "Sean"}, source_kind="import", source_label="Sourcing request")
+    ref, request_ref, line_no, status, owner, channel, asked = one(cur, """
+        select l.ref, r.ref, l.line_no, l.demand_status, r.owner, r.channel, r.asked_on::text
+        from crm_bulk_listings l join crm_demand_requests r on r.id = l.request_id where l.id = %s""", (lid,))
+    assert ref.startswith("W-") and request_ref == ref and line_no == 1
+    assert (status, owner, channel, asked) == ("open", "Sean", "website_form", "2026-12-01")
+
+
+@needs_db
+def test_v2_status_follows_the_legacy_close_unless_set_directly(cur):
+    co = new_company(cur)
+    lid = new_demand(cur, co)
+    cur.execute("update crm_bulk_listings set status = 'closed', closed_reason = 'expired' where id = %s", (lid,))
+    assert one(cur, "select demand_status, demand_status_reason from crm_bulk_listings where id = %s", (lid,)) == ("not_filled", "lapsed")
+    cur.execute("""update crm_bulk_listings set status = 'closed', closed_reason = 'other', demand_status = 'not_filled',
+                     demand_status_reason = 'price_gap' where id = %s""", (lid,))
+    assert one(cur, "select demand_status, demand_status_reason from crm_bulk_listings where id = %s", (lid,)) == ("not_filled", "price_gap")
+    cur.execute("update crm_bulk_listings set status = 'closed', closed_reason = 'research_profile' where id = %s", (lid,))
+    assert one(cur, "select demand_status, demand_status_reason from crm_bulk_listings where id = %s", (lid,)) == ("archived", "research")
+
+
+@needs_db
+def test_repeat_needs_the_buyers_words(cur):
+    import psycopg2
+    co = new_company(cur)
+    lid = new_demand(cur, co)
+    cur.execute("savepoint s")
+    with pytest.raises(psycopg2.errors.CheckViolation):
+        cur.execute("update crm_bulk_listings set repeat = true where id = %s", (lid,))
+    cur.execute("rollback to savepoint s")
+    cur.execute("update crm_bulk_listings set repeat = true, repeat_quote = 'we take 10 a month' where id = %s", (lid,))
+
+
+@needs_db
+def test_sean_can_own_a_company_and_module_is_a_price_unit(cur):
+    co = new_company(cur, buyer_owner="Sean")
+    new_demand(cur, co, spec={"max_price": 900, "price_currency": "EUR", "price_unit": "module", "price_terms": "delivered"})
+
+
+@needs_db
+def test_size_counts_bulk_at_400_kwh_or_eur_20k_and_small_pack_asks(cur):
+    co = new_company(cur)
+    big = new_demand(cur, co, summary="Tesla Model S 100 kWh", quantity="16 packs")
+    one_pack = new_demand(cur, co, summary="Tesla Model S battery pack", quantity="1 pack")
+    priced = new_demand(cur, co, summary="NMC cells", quantity="10,000 cells",
+                        spec={"formats": ["Cells"], "max_price": 20, "price_currency": "USD", "price_unit": "cell"})
+    floor = new_demand(cur, co, summary="Prismatic cells", quantity="500kWh minimum, our floor (Alex 20 Nov)",
+                       spec={"formats": ["Cells"]})
+    report = {}
+    ids = bf.load_catalogue(cur, report)
+    bf.backfill_lines(cur, ids, report)
+    cur.execute("select id, size, est_kwh, est_value_eur from demand_v where id in (%s, %s, %s, %s)", (big, one_pack, priced, floor))
+    got = {r[0]: r[1:] for r in cur.fetchall()}
+    assert got[big][0] == "bulk" and got[big][1] == 1600
+    assert got[one_pack][0] == "small"
+    assert got[priced][0] == "bulk" and got[priced][2] == 172000  # 10,000 cells at USD 20
+    assert got[floor][0] == "unknown"  # our own floor does not size the buyer's ask
+
+
+@needs_db
+def test_backfill_keeps_legacy_fields_and_wants_and_puts_every_row_in_one_place(cur):
+    co = new_company(cur, buyer_category="EV Converter", segment="EV conversion")
+    open_line = new_demand(cur, co)
+    research = new_demand(cur, co, status="closed", reason="research_profile", source_kind="research", source_label="Research",
+                          spec={"intent": "standing", "basis": "stated"})
+    keeper = new_demand(cur, co, summary="Hyundai Kona 64 kWh pack")
+    dupe = new_demand(cur, co, summary="Hyundai Kona 64 kWh pack", status="closed", reason="duplicate", context={"duplicate_of": keeper})
+    # rows written before migration 143 have no request and no v2 status
+    cur.execute("""update crm_bulk_listings set request_id = null, line_no = null, demand_status = null,
+                     demand_status_reason = null where id in (%s, %s, %s, %s)""", (open_line, research, keeper, dupe))
+    cur.execute("delete from crm_demand_requests where made_from_listing_id in (%s, %s, %s, %s)", (open_line, research, keeper, dupe))
+    def own():
+        cur.execute("select id, product_key, kind, expires_on from buyer_interest where company_id = %s order by id", (co,))
+        wants = cur.fetchall()
+        cur.execute("select id, status, closed_reason, spec, context, summary from crm_bulk_listings where company_id = %s order by id", (co,))
+        return wants, cur.fetchall()
+    before = own()
+    report = {}
+    ids = bf.load_catalogue(cur, report)
+    bf.backfill_lines(cur, ids, report)
+    bf.backfill_companies(cur, report)
+    assert own() == before  # the buyer's wants and the legacy demand fields are untouched
+    cur.execute("""select id, demand_status, demand_status_reason, duplicate_of, request_id is not null, catalogue_id
+                   from crm_bulk_listings where id in (%s, %s, %s, %s)""", (open_line, research, keeper, dupe))
+    got = {r[0]: r[1:] for r in cur.fetchall()}
+    assert got[open_line] == ("open", None, None, True, "pack:tesla-models-90kwh")
+    assert got[research][:2] == ("archived", "research")
+    assert got[dupe][:3] == ("archived", "duplicate", keeper)
+    assert got[keeper][4] == "pack:hyundai-kona-64kwh"
+    assert one(cur, "select persona, persona_source from crm_companies where id = %s", (co,)) == ("ev_conversion", "migrated")
+
+
+@needs_db
+def test_a_reviewed_split_turns_one_row_into_lines_of_one_request(cur):
+    co = new_company(cur)
+    parent = new_demand(cur, co, summary="Leaf 40 kWh and Zoe ZE40 packs", quantity="4 Leaf, 6 Zoe")
+    request = one(cur, "select request_id from crm_bulk_listings where id = %s", (parent,))[0]
+    report = {}
+    bf.load_catalogue(cur, report)
+    bf.apply_decisions(cur, {"splits": [{"line": parent, "batch_rule": "batches of 2", "lines": [
+        {"summary": "Nissan Leaf 40 kWh pack", "makes": ["Nissan"], "models": ["Leaf"], "kwh": 40, "qty_min": 4, "qty_max": 4,
+         "qty_unit": "packs", "qty_source": "buyer", "catalogue_id": "pack:nissan-leaf-40kwh"},
+        {"summary": "Renault Zoe ZE40 pack", "makes": ["Renault"], "models": ["Zoe"], "qty_min": 6, "qty_max": 6,
+         "qty_unit": "packs", "qty_source": "buyer"},
+    ]}]}, report)
+    cur.execute("select line_no, summary, spec->'models', qty_min from crm_bulk_listings where request_id = %s order by line_no", (request,))
+    assert cur.fetchall() == [(1, "Nissan Leaf 40 kWh pack", ["Leaf"], 4), (2, "Renault Zoe ZE40 pack", ["Zoe"], 6)]
+    assert one(cur, "select batch_rule from crm_demand_requests where id = %s", (request,)) == ("batches of 2",)
+
+
+@needs_db
+def test_a_decision_still_marked_todo_is_refused(cur):
+    co = new_company(cur)
+    lid = new_demand(cur, co)
+    with pytest.raises(SystemExit):
+        bf.apply_decisions(cur, {"repeat": [{"line": lid, "quote": "", "confirmed_by": "", "confirmed_on": "", "_todo": "monthly"}]}, {})
