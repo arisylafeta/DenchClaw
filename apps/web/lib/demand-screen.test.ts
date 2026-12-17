@@ -98,6 +98,13 @@ describe("labels", () => {
     expect(confirmedState(line({ repeat: false, last_confirmed_on: null }), today)).toEqual({ text: "Never", stale: true, review: true });
   });
 
+  it("uses reconfirm_due when the row has it, else the 3-month date check", () => {
+    const today = new Date("2026-12-17T10:00:00Z");
+    expect(confirmedState(line({ repeat: true, last_confirmed_on: "2026-11-27", reconfirm_due: true }), today).stale).toBe(true);
+    expect(confirmedState(line({ repeat: true, last_confirmed_on: "2020-01-01", reconfirm_due: false }), today).stale).toBe(false);
+    expect(confirmedState(line({ repeat: true, last_confirmed_on: "2020-01-01", reconfirm_due: null }), today).stale).toBe(true);
+  });
+
   it("names outcomes and reasons", () => {
     expect(outcomeLabel({ status: "filled", filled_short: true })).toBe("Filled, short");
     expect(outcomeLabel({ status: "not_filled", filled_short: false })).toBe("Not filled");

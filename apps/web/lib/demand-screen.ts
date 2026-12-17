@@ -58,6 +58,8 @@ export type DemandLine = {
   evidence_checked_on: string | null;
   /** One short label, built in SQL (demand_v.source): "Email: a@b.com", "Website form". */
   source: string | null;
+  /** demand_v.reconfirm_due, once 143 has it; absent until then (see isReconfirmDue). */
+  reconfirm_due?: boolean | null;
   /** Product words (make, model, part numbers, kWh) for the History search. */
   search: string;
 };
@@ -127,12 +129,21 @@ export function quantityLabel(
 const DAY = 864e5;
 const dayNumber = (iso: string, today: Date) => Math.round((Date.parse(`${today.toISOString().slice(0, 10)}T00:00:00Z`) - Date.parse(`${iso.slice(0, 10)}T00:00:00Z`)) / DAY);
 
+/**
+ * The one place that decides a line is due for re-confirming (amber). Uses demand_v.reconfirm_due when the row has it.
+ * The 3-month date check is a fallback for a database without that column: remove it once the branch is rebased on 143.
+ */
+export function isReconfirmDue(line: Pick<DemandLine, "last_confirmed_on" | "reconfirm_due">, today = new Date()): boolean {
+  if (typeof line.reconfirm_due === "boolean") return line.reconfirm_due;
+  if (!line.last_confirmed_on) return true;
+  return dayNumber(line.last_confirmed_on, today) / 30.4 > 3;
+}
+
 /** A standing line is stale when the buyer last confirmed it more than 3 months ago, or never did. `review`: no person has confirmed Repeat. */
-export function confirmedState(line: Pick<DemandLine, "last_confirmed_on" | "repeat">, today = new Date()): { text: string; stale: boolean; review: boolean } {
+export function confirmedState(line: Pick<DemandLine, "last_confirmed_on" | "repeat" | "reconfirm_due">, today = new Date()): { text: string; stale: boolean; review: boolean } {
   const review = !line.repeat;
-  if (!line.last_confirmed_on) return { text: "Never", stale: true, review };
-  const months = dayNumber(line.last_confirmed_on, today) / 30.4;
-  return { text: formatDay(line.last_confirmed_on, today), stale: months > 3, review };
+  if (!line.last_confirmed_on) return { text: "Never", stale: isReconfirmDue(line, today), review };
+  return { text: formatDay(line.last_confirmed_on, today), stale: isReconfirmDue(line, today), review };
 }
 
 /** The words for a Repeat line whose Repeat a person has not confirmed. */
