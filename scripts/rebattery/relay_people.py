@@ -20,6 +20,8 @@ import re
 import uuid
 from dataclasses import dataclass, field
 
+from rebattery_mail.free_mail import is_free_mail_domain
+
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 SHARED = re.compile(r"^(info|sales|support|supply|buy|office|admin|contact|hello|enquiries|inquiries|enquiry|team|noreply|no-reply|"
                     r"donotreply|accounts|accounting|orders|service|customerservice|mail|post|jobs|hr|marketing|news|newsletter)@", re.I)
@@ -121,12 +123,8 @@ def signer(text: str) -> tuple[str | None, set[str]]:
     return None, set()
 
 
-PERSONAL = {"gmail.com", "googlemail.com", "hotmail.com", "hotmail.co.uk", "outlook.com", "live.com", "live.co.uk", "yahoo.com",
-            "yahoo.co.uk", "icloud.com", "me.com", "aol.com", "proton.me", "protonmail.com", "gmx.de", "gmx.net", "web.de", "mail.com"}
-
-
 def personal(address: str) -> bool:
-    return address.split("@")[-1] in PERSONAL
+    return is_free_mail_domain(address)
 
 
 def name_in(address: str, name: str) -> bool:

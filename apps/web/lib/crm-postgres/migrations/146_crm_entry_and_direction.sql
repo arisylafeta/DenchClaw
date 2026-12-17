@@ -57,10 +57,19 @@ drop trigger if exists crm_activity_set_direction on crm_bulk_listing_activity;
 create trigger crm_activity_set_direction before insert on crm_bulk_listing_activity
   for each row execute function crm_activity_set_direction();
 
-update crm_bulk_listing_activity a
-   set direction = crm_activity_direction(a.kind, a.ref_kind, a.ref_id, a.data)
- where a.kind in ('mail', 'whatsapp') and a.direction is null
-   and crm_activity_direction(a.kind, a.ref_kind, a.ref_id, a.data) in ('inbound', 'outbound');
+-- Backfill: the direction is worked out once per row (the lookup is not cheap), only where it is still null, so a
+-- second run changes nothing. The fallback by gmail_message_id has no index that starts with that column (the unique
+-- one leads with the mailbox owner), so it gets one: mail_message is about 33k rows in the sandbox copy and 417 mail
+-- and WhatsApp activity rows need a lookup, and the trigger above uses the same lookup on every new row.
+create index if not exists mail_message_gmail_message_idx on mail_message(gmail_message_id)
+  where gmail_message_id is not null;
+
+with d as (
+  select a.id, crm_activity_direction(a.kind, a.ref_kind, a.ref_id, a.data) as direction
+    from crm_bulk_listing_activity a
+   where a.kind in ('mail', 'whatsapp') and a.direction is null)
+update crm_bulk_listing_activity a set direction = d.direction
+  from d where d.id = a.id and d.direction in ('inbound', 'outbound');
 
 -- Prospect to Active. The where clause is the whole rule: archived and active companies are not touched.
 create or replace function crm_company_activate(p_company_ids text[]) returns void language sql as $$

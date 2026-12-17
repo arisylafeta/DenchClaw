@@ -51,6 +51,7 @@ import psycopg2.extras
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import relay_model  # noqa: E402  (the model call: Claude, no tools)
 import relay_people  # noqa: E402  (one person behind several addresses)
+from rebattery_mail.free_mail import FREE_MAIL_DOMAINS  # noqa: E402  (the one free-mail list)
 
 DEFAULT_DSN = "host=/var/run/postgresql dbname=denchclaw"
 TRIAGE_DIR = Path("/root/.hermes/workspace/gmail-unified-triage")
@@ -85,10 +86,7 @@ Needs a reply: a question or request to Alex or ReBattery; anyone offering or as
 No reply needed: thanks and acknowledgements; status updates that ask nothing ("this will be with you this afternoon", "I'll come back to you"); vendors selling ReBattery a service or equipment (racks, software, lead generation, events, media), even when Alex met them at a show; consumers with one-off small-battery questions (a recliner, an e-bike, a car audio battery); event and community invitations with a calendar RSVP; information that asks nothing.
 
 Return ONLY a JSON array, one object per email: {"key": "...", "reply": true or false, "why": "under 12 words"}."""
-FREEMAIL = {"gmail.com", "googlemail.com", "hotmail.com", "outlook.com", "live.com", "yahoo.com", "icloud.com",
-            "me.com", "aol.com", "gmx.de", "gmx.net", "web.de", "proton.me", "protonmail.com", "seznam.cz", "wp.pl",
-            "mail.ru", "yandex.ru", "msn.com", "hotmail.co.uk", "yahoo.co.uk", "btinternet.com", "orange.fr", "free.fr",
-            "o2.pl", "onet.pl", "sky.com", "virginmedia.com", "talktalk.net", "ntlworld.com"}
+FREEMAIL = FREE_MAIL_DOMAINS  # the shared list; kept under this name for relay_voice_study
 
 AUTOMATED_LOCAL = re.compile(
     r"^(no-?reply|do-?not-?reply|donotreply|notifications?|notify|alerts?|mailer-daemon|postmaster|bounces?|"

@@ -3,7 +3,7 @@ import hashlib
 import re
 from email.utils import getaddresses
 
-COMMON_EMAIL_PROVIDERS = {'gmail','googlemail','yahoo','outlook','hotmail','icloud','proton','protonmail','aol','live','msn','me','gmx','yandex','zoho','mail','btinternet','wp','o2','interia','onet','ukr','i','seznam','web','t-online','pm'}
+from .free_mail import is_free_mail_domain, domain_of
 
 
 def normalize_email(value):
@@ -20,7 +20,8 @@ def parse_email_addresses(value):
 
 
 def is_common_email_provider(domain):
-    return not domain or domain.lower().split('.',1)[0] in COMMON_EMAIL_PROVIDERS
+    # No domain counts as free-mail so nothing is built from it; otherwise the whole domain must be on the list.
+    return not domain_of(domain) or is_free_mail_domain(domain)
 
 
 # Who never becomes a CRM person from a mail thread (CRM entry rules, 17 Dec 2026). Our own domain is never added.

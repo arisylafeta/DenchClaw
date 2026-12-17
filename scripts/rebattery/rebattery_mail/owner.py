@@ -21,6 +21,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 from .core import Refused, UsageError, connection, dict_cursor
+from .free_mail import is_free_mail_domain
 
 PROFILE_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,63}$')
 KINDS = ('tag', 'sender', 'person', 'company', 'dismantler', 'domain', 'mailbox')
@@ -213,12 +214,6 @@ def plus_tags(addresses):
     return tags
 
 
-FREE_MAIL = re.compile(r'^(gmail|googlemail|hotmail|outlook|live|msn|yahoo|ymail|icloud|me|mac|aol|gmx|web|t-online|'
-                       r'libero|virgilio|tiscali|alice|tin|orange|free|wanadoo|laposte|sfr|ziggo|kpnmail|kpnplanet|home|'
-                       r'planet|hetnet|telenet|skynet|btinternet|btopenworld|sky|talktalk|virginmedia|ntlworld|mail|proton|'
-                       r'protonmail|zoho|seznam|wp|o2|onet|interia|bluewin|freenet|arcor|online|telia|yandex|qq|163)\.')
-
-
 def sender_company(cur, person_id, sender):
     """The CRM company of the sender: by CRM person id, by an exact email on one company, else by the sender's
     domain when exactly one company has it (never a free-mail domain)."""
@@ -234,7 +229,7 @@ def sender_company(cur, person_id, sender):
     if len(rows) == 1:
         return rows[0]['company_id']
     domain = sender.rpartition('@')[2]
-    if not domain or FREE_MAIL.match(domain):
+    if not domain or is_free_mail_domain(domain):
         return None
     cur.execute("""select id from crm_companies
                    where lower(regexp_replace(domain, '^(https?://)?(www[.])?', '')) = %s limit 2""", (domain,))

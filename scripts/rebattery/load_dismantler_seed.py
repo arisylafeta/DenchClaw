@@ -6,8 +6,8 @@
 
 FILE holds {"purpose": "...", "rows": [...]}. The purpose names the outreach the batch is for; a new company
 needs it, and is added as a Prospect (not shown in buyer views or matching until they reply) with the purpose
-in source_detail. Companies already in the CRM are not changed. Each row has a name and optionally: company (an exact CRM company
-name to link), rename_to (a clearer name for that company), country, ebay_username,
+in source_detail. Companies already in the CRM are not changed. Each row has a name and optionally: company
+(an exact CRM company name to link), rename_to (a clearer name for that company), country, ebay_username,
 ebay_listings, stage, goal, next_step, next_step_due,
 person_email (who the next step is for), attach_people (emails of CRM people with no company, to
 attach to this company), source, notes, and website and phone (filled on the company when blank).

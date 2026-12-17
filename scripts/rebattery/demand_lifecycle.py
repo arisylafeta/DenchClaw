@@ -5,7 +5,7 @@ import json
 import re
 import uuid
 
-FREEMAIL = {'gmail', 'googlemail', 'yahoo', 'outlook', 'hotmail', 'icloud', 'proton', 'protonmail', 'aol', 'live', 'gmx', 'mail'}
+from rebattery_mail.free_mail import is_free_mail_domain
 
 
 def resolve_entity(cur, email=None, contact=None, company=None):
@@ -50,7 +50,7 @@ def reputation_for(cur, company_id=None, person_id=None, email=None, two_way=Fal
         return 'active'
     if two_way:
         return 'email'
-    if email and email.split('@')[-1].split('.')[0] in FREEMAIL and not has_thread:
+    if email and is_free_mail_domain(email) and not has_thread:
         return 'anon'
     return 'inbound'
 

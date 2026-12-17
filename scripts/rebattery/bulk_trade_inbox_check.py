@@ -61,6 +61,7 @@ from zoneinfo import ZoneInfo
 import psycopg2
 import psycopg2.extras
 from bulk_registry import BUY_BOX, TEMPLATES  # read from the database, loaded on first use
+from rebattery_mail.free_mail import is_free_mail_domain
 from demand_lifecycle import resolve_entity, reputation_for, family_key, existing_demand, expire_demand
 
 REPO = Path(__file__).resolve().parents[2]
@@ -889,11 +890,6 @@ def crm_contact(cur, email):
     return (row["id"], row["company_id"]) if row else (None, None)
 
 
-FREEMAIL = {"gmail", "googlemail", "yahoo", "outlook", "hotmail", "icloud", "proton", "protonmail", "aol", "live", "msn",
-            "me", "gmx", "yandex", "zoho", "mail", "btinternet", "wp", "o2", "interia", "onet", "ukr", "i", "seznam", "web",
-            "t-online"}
-
-
 def ensure_lead(cur, email, contact, company_name, purpose, detail):
     """(person id, company id) for someone who wrote to us as a buyer or a supplier. A person or company the CRM
     already has is reused (and gets the purpose if it lacks it); otherwise a lead is created: the company with that
@@ -907,7 +903,7 @@ def ensure_lead(cur, email, contact, company_name, purpose, detail):
     if not email:
         return person_id, company_id
     domain = email.split("@", 1)[1]
-    business = domain.split(".", 1)[0] not in FREEMAIL
+    business = not is_free_mail_domain(domain)
     if not company_id and business:
         cur.execute("select id from crm_companies where lower(domain) = %s order by created_at limit 1", (domain,))
         row = cur.fetchone()

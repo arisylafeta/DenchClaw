@@ -30,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bulk_trade_inbox_check as check  # noqa: E402  call_model, gateway_key, quote_ok, clean_structured, BUY_BOX
 import demand_survey_import as survey  # noqa: E402  insert, link
+from rebattery_mail.free_mail import is_free_mail_domain  # noqa: E402  the one free-mail list
 
 REPO = Path(__file__).resolve().parents[2]
 RUNS = Path("/root/.hermes/workspace/artifacts/buyer-email-mine")
@@ -183,7 +184,6 @@ BUY_HINT = re.compile(
     r"\b(interested in|do you (have|still have)|have you got|any (more )?(stock|availability)|price (for|of|per)|"
     r"quot(e|ation) (for|on)|offer (for|of)|our (offer|bid)|we (can|could|would) (take|offer|pay|buy)|"
     r"we are (buying|sourcing)|still available|looking for|we need|demand is|our demand|demand for)\b", re.I)
-FREE_MAIL = re.compile(r"^(gmail|googlemail|hotmail|outlook|yahoo|icloud|live|aol|proton(mail)?|gmx|web)\.", re.I)
 
 
 def busiest(cur, mailbox, limit, skip):
@@ -197,7 +197,7 @@ def busiest(cur, mailbox, limit, skip):
     hits = {}
     for r in cur.fetchall():
         text = clean_body(r["body"])
-        if FREE_MAIL.search(r["name"] or ""):
+        if is_free_mail_domain(r["name"]):
             continue  # a free-mail pseudo-company lumps unrelated people together
         if ((check.DEMAND_INTENT.search(text) or BUY_HINT.search(text)) and check.DEAL_WORDS.search(text)
                 and not check.NEWSLETTER.search(text)):

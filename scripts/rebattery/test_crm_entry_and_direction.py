@@ -187,7 +187,11 @@ def direction_of(cur, row_id):
 
 def backfill_sql():
     text = MIGRATION.read_text()
-    return re.search(r"update crm_bulk_listing_activity a\n.*?;", text, re.S).group(0)
+    return re.search(r"with d as \(.*?;", text, re.S).group(0)
+
+
+def test_backfill_works_out_the_direction_once_per_row():
+    assert backfill_sql().count("crm_activity_direction(") == 1
 
 
 def test_new_mail_row_takes_the_direction_of_its_stored_message(cur):
