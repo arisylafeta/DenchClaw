@@ -18,6 +18,19 @@ set local lock_timeout = '3s';
 
 lock table crm_bulk_offers in share row exclusive mode;
 
+-- Refuse to run before the backfill: a line with no demand_status would never be filled by a paid deal.
+do $$
+declare missing bigint;
+begin
+  select count(*) into missing from crm_bulk_listings where kind = 'demand' and demand_status is null;
+  if missing > 0 then
+    raise exception 'run demand_v2_backfill.py --apply before 144: % demand rows have no demand_status', missing;
+  end if;
+end $$;
+
+-- Lock order: this trigger locks an offer, then its line (for update below). crm_bulk_listing_close_repoint locks the
+-- listing, then its offers. Two such writes at once can deadlock: rare, Postgres aborts one transaction, and the
+-- write can be retried.
 create or replace function crm_bulk_offers_fill_demand() returns trigger language plpgsql as $$
 declare line record; paid numeric; wanted numeric;
 begin

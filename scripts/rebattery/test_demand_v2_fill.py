@@ -197,3 +197,21 @@ def test_a_line_the_backfill_has_not_reached_is_not_filled_by_a_paid_deal(cur):
     cur.execute("update crm_bulk_listings set demand_status = null where id = %s", (lid,))
     deal(cur, lid, "paid")
     assert state(cur, lid) == ("open", None, None)
+
+
+def test_144_refuses_to_run_before_the_backfill(cur):
+    import re
+    import psycopg2
+    from pathlib import Path
+    sql = next(Path(__file__).resolve().parents[2].glob("apps/web/lib/crm-postgres/migrations/144_*.sql")).read_text()
+    guard = re.search(r"\ndo \$\$.*?end \$\$;", sql, re.S).group(0)
+    cur.execute("select count(*) from crm_bulk_listings where kind = 'demand' and demand_status is null")
+    before = cur.fetchone()[0]
+    cur.execute(guard)  # every row has a status: nothing to say
+    lid = line(cur)
+    cur.execute("update crm_bulk_listings set demand_status = null where id = %s", (lid,))
+    cur.execute("savepoint s")
+    with pytest.raises(psycopg2.Error) as err:
+        cur.execute(guard)
+    cur.execute("rollback to savepoint s")
+    assert f"run demand_v2_backfill.py --apply before 144: {before + 1} demand rows have no demand_status" in str(err.value)
