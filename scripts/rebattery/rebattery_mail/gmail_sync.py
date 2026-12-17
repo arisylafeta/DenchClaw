@@ -8,7 +8,7 @@ from .core import Refused, dict_cursor
 from .gmail_driver import GmailDriver
 from .gmail_body import extract_bodies
 from .attachment import describe
-from .crm_visibility import normalize_email, parse_email_addresses, ensure_person, visibility, is_common_email_provider, reply_matches
+from .crm_visibility import normalize_email, parse_email_addresses, ensure_person, visibility, is_common_email_provider, reply_matches, may_enrol, enrol_candidates
 from .ingest import forward_inbound_to_backend
 
 
@@ -122,15 +122,15 @@ def sync_gmail(db, account, since=None, apply=False, driver=None, thread_id=None
             planned[message_id] = {**planned.get(message_id,{}),**observed}
         if not apply:
             if visible:
-                for name,email in parties:
+                for name,email in enrol_candidates(from_parties,to_parties,cc_parties,outbound,labelled):
                     email = normalize_email(email)
-                    if email and email not in people and email not in own_addresses and (labelled or email.split('@',1)[1] in domains):
+                    if email and email not in people and email not in own_addresses and may_enrol(email,labelled) and (labelled or email.split('@',1)[1] in domains):
                         people[email] = 'person_email_'+hashlib.md5(email.encode()).hexdigest()[:16]
                         stats['auto_created'] += 1
             continue
         with db.cursor() as cur:
             if visible:
-                for name,email in parties:
+                for name,email in enrol_candidates(from_parties,to_parties,cc_parties,outbound,labelled):
                     ensure_person(cur,name,email,people,own_addresses,companies,stats,domains,labelled)
             from_person = people.get(sender)
             recipients = {kind:[normalize_email(e) for _,e in entries if normalize_email(e)] for kind,entries in [('to',to_parties),('cc',cc_parties),('bcc',bcc_parties)]}

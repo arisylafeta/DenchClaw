@@ -40,7 +40,19 @@ PAGE = 1000
 # Our own selling accounts (their listings are Trades Preview deals) and test accounts (Power Solutions is
 # owned by an internal test login, agjpolglase@gmail.com, with Ari and enterprise@ as members).
 SKIP_ACCOUNTS = {"ReBattery", "ReBattery Sales", "Acme", "Electric EV", "Circular Energy Storage", "Power Solutions"}
-FREEMAIL = re.compile(r"@(gmail|googlemail|hotmail|outlook|yahoo|icloud|live|msn|aol|proton|pm|gmx|mail)\.", re.I)
+FREEMAIL = re.compile(r"@(gmail|googlemail|hotmail|outlook|yahoo|icloud|live|msn|aol|proton|pm|gmx|mail|qq|163|126)\.", re.I)
+# A free-mail seller is an individual unless the account name is plainly a business.
+BUSINESS_NAME = re.compile(r"\b(ltd|limited|llc|inc|gmbh|ag|sa|sas|sarl|srl|s\.r\.l|bv|b\.v|nv|oy|ab|as|aps|plc|co|corp|company|"
+                           r"sp\. ?z ?o\.?o|s\.?l|kft|s\.?r\.?o|technology|technologies|energy|electrical|solutions|systems|"
+                           r"motors|automotive|recycling|batteries|battery|group|trading|industries|services)\b\.?"
+                           r"|\w*(spares|parts|supplies|supplier|garage|workshop|store|shop|solar|power)\b", re.I)
+
+
+def is_individual_seller(email, account_name):
+    """True for a free-mail seller whose account name is not a business: they get a person and no company."""
+    return bool(FREEMAIL.search(email or "")) and not BUSINESS_NAME.search(account_name or "")
+
+
 UNIT = {"pack": "pack", "module": "module", "cell": "cell", "system": "system"}
 LISTING_SELECT = ("id,title,reference,listing_status,listing_kind,group_id,supplier_account_id,buy_now_price,currency,"
                   "seo_slug,published_at,ai_summary,accounts:supplier_account_id(name),"
@@ -185,12 +197,13 @@ def seller(cur, account_id, account_name, apply):
         person_id, company_id = person["id"], person["company_id"]
     else:
         company_id = None
+        individual = is_individual_seller(email, account_name)
         domain = email.split("@", 1)[1] if "@" in email and not FREEMAIL.search(email) else None
         if domain:
             cur.execute("select id from crm_companies where lower(domain) = %s order by created_at limit 1", (domain,))
             found = cur.fetchone()
             company_id = found["id"] if found else None
-        if not company_id:
+        if not company_id and not individual:
             company_id = f"company_marketplace_{uuid.uuid4().hex[:16]}"
             cur.execute("""insert into crm_companies (id, name, domain, purpose, source, source_detail)
                            values (%s, %s, %s, '{Supplier}', 'Supabase import', 'Supplier account on the ReBattery marketplace')""",
