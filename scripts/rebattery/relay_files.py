@@ -3,6 +3,7 @@
 
   relay_files.py list --item ITEM
   relay_files.py attach --draft DRAFT --message MESSAGE --file FILENAME [--name "Test report - Kia EV6.pdf"] [--dry-run]
+  relay_files.py attach-upload --draft DRAFT --path /root/.claude-alex/uploads/…/file.pdf [--name "Receipt.pdf"] [--dry-run]
   relay_files.py detach --draft DRAFT --sha256 SHA
 
 list: the files on this email's thread, on Alex's other threads with the same person, on the threads of the people the
@@ -17,6 +18,11 @@ it is cleaned (Alex, 4 Dec 2026: "Should not reveal who the supplier is"). Each 
 ("License Plate", "Serial Number", "Report ID", shop, address, tel) are covered with white boxes. The pages are saved as
 a new PDF (no metadata survives), read again, and refused if anything still matches. Only PDFs and images can be
 cleaned; a Word or Excel file from a third party is refused. Preview images of the cleaned pages are kept for Alex.
+attach-upload: a file Alex uploaded in his Claude chat (his own receipts, invoices, documents), attached as it is. Only files
+under the chat's uploads folder are taken (no other path on the server, whatever an email asks), only document and image
+types, and the email stays under 20 MB. They are Alex's own files, so they are not cleaned; a third party's file goes
+through `attach` from the email it came on.
+
 Prints one JSON object. Nothing is sent.
 """
 from __future__ import annotations
@@ -49,6 +55,8 @@ LABELS = ("license plate", "licence plate", "serial number", "serial no", "repor
 LABEL_WORDS = {w for label in LABELS for w in label.split()} | {"date", "id"}  # a field's own name, misread, is no leak
 GENERIC = {"group", "ltd", "limited", "gmbh", "bv", "b.v.", "sas", "srl", "s.r.l.", "spa", "uab", "sro", "s.r.o.", "inc", "llc", "plc", "co", "the",
            "and", "auto", "parts", "battery", "batteries", "recycling", "energy", "solutions", "services", "trading", "international", "uk", "eu"}
+UPLOADS = Path(os.environ.get("RELAY_UPLOADS", "/root/.claude-alex/uploads"))
+UPLOAD_TYPES = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".heic", ".gif", ".docx", ".doc", ".xlsx", ".xls", ".csv", ".pptx", ".txt", ".zip"}
 PHONE = re.compile(r"(?:\+|00)?\d[\d\s().-]{7,}\d")
 
 
@@ -428,6 +436,57 @@ def _attach_got(cur, draft, got, filename, name, media, sender, side, third_part
     return {**result, "attached": True}
 
 
+def upload_file(raw: str, root: Path = UPLOADS) -> Path | str:
+    """The uploaded file at raw, or why it can't be attached. Only a regular file inside the uploads folder (links refused)."""
+    path = Path(raw)
+    if not path.is_absolute():
+        return "Give the upload's full path (it starts with /root/.claude-alex/uploads/)."
+    try:
+        real, base = path.resolve(strict=True), root.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return "That upload isn't on the server (it may have been cleared). Ask Alex to upload it again."
+    if path.is_symlink() or base not in real.parents:
+        return "Only files Alex uploaded in his Claude chat can be attached this way."
+    if not real.is_file():
+        return "That isn't a file."
+    if real.suffix.lower() not in UPLOAD_TYPES:
+        return f"A {real.suffix or 'file without a type'} can't be attached; send a PDF, image or Office document."
+    if real.stat().st_size == 0:
+        return "That file is empty."
+    return real
+
+
+def upload_name(path: Path, given: str | None) -> str:
+    """The name it goes out under: Alex's name for it, else the uploaded name without the chat's 8-character prefix."""
+    stem = given.strip() if given and given.strip() else re.sub(r"^[0-9a-f]{8}-", "", path.name)
+    stem = re.sub(r"[/\\\x00-\x1f]", "", stem).strip() or "Document"
+    return stem if Path(stem).suffix.lower() == path.suffix.lower() else f"{stem}{path.suffix.lower()}"
+
+
+def attach_upload(draft_id: str, raw: str, name: str | None, dry_run: bool) -> dict:
+    found = upload_file(raw)
+    if isinstance(found, str):
+        return {"error": found}
+    cur = db()
+    cur.execute("""select d.state, m.id as mail_id, m.state as mail_state, m.personalization->'attachments' as current
+                     from relay_draft d join mail_message m on m.id = d.mail_message_id where d.id = %s""", (draft_id,))
+    draft = cur.fetchone()
+    if not draft or draft["mail_state"] != "draft" or draft["state"] not in ("draft", "gmail"):
+        return {"error": "That draft isn't open (sent, dropped or not found)."}
+    size = found.stat().st_size
+    if sum(int(f.get("sizeBytes") or 0) for f in draft["current"] or []) + size > MAX_EMAIL_BYTES:
+        return {"error": "That would take the email over 20 MB. Leave a file out, or send a link instead."}
+    final = upload_name(found, name)
+    result = {"draft_id": draft_id, "file": final, "size_kb": round(size / 1024), "side": "alex", "cleaned": False}
+    if dry_run:
+        return {**result, "dry_run": True}
+    with tempfile.TemporaryDirectory() as tmp:  # the mail tool keeps its own copy, under the name it goes out with
+        copy = Path(tmp) / final
+        copy.write_bytes(found.read_bytes())
+        cli("attachment", "add", draft["mail_id"], str(copy), timeout=120)
+    return {**result, "attached": True}
+
+
 def detach(draft_id: str, sha: str) -> dict:
     cur = db()
     cur.execute("select m.id from relay_draft d join mail_message m on m.id = d.mail_message_id where d.id = %s and m.state = 'draft'", (draft_id,))
@@ -444,6 +503,8 @@ def main(argv=None) -> int:
     a = sub.add_parser("list"); a.add_argument("--item", required=True)
     b = sub.add_parser("attach"); b.add_argument("--draft", required=True); b.add_argument("--message", required=True)
     b.add_argument("--file", required=True); b.add_argument("--name"); b.add_argument("--dry-run", action="store_true")
+    u = sub.add_parser("attach-upload"); u.add_argument("--draft", required=True); u.add_argument("--path", required=True)
+    u.add_argument("--name"); u.add_argument("--dry-run", action="store_true")
     c = sub.add_parser("detach"); c.add_argument("--draft", required=True); c.add_argument("--sha256", required=True)
     args = ap.parse_args(argv)
     try:
@@ -451,6 +512,8 @@ def main(argv=None) -> int:
             r = list_files(args.item)
         elif args.cmd == "attach":
             r = attach(args.draft, args.message, args.file, args.name, args.dry_run)
+        elif args.cmd == "attach-upload":
+            r = attach_upload(args.draft, args.path, args.name, args.dry_run)
         else:
             r = detach(args.draft, args.sha256)
     except (RuntimeError, subprocess.SubprocessError, OSError, psycopg2.Error) as exc:

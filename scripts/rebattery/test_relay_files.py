@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import relay_files as rf
 
 
@@ -49,3 +51,28 @@ def test_a_qr_code_is_found_and_text_is_not():
     assert len(boxes) == 1
     x0, y0, x1, y1 = boxes[0]
     assert 380 <= x0 <= 440 and 90 <= y0 <= 140 and x1 >= 520 and y1 >= 220
+
+
+def test_an_upload_must_be_a_real_file_inside_the_uploads_folder(tmp_path):
+    root = tmp_path / "uploads"; (root / "s1").mkdir(parents=True)
+    good = root / "s1" / "0364132a-Flight receipt.pdf"; good.write_bytes(b"%PDF-1.4 x")
+    outside = tmp_path / "secret.pdf"; outside.write_bytes(b"%PDF x")
+    link = root / "s1" / "link.pdf"; link.symlink_to(outside)
+    assert rf.upload_file(str(good), root) == good.resolve()
+    assert "Only files Alex uploaded" in rf.upload_file(str(outside), root)
+    assert "Only files Alex uploaded" in rf.upload_file(str(link), root)
+    assert "Only files Alex uploaded" in rf.upload_file(str(root / "s1" / ".." / ".." / "secret.pdf"), root)
+    assert "full path" in rf.upload_file("s1/x.pdf", root)
+    assert "isn't on the server" in rf.upload_file(str(root / "s1" / "gone.pdf"), root)
+    script = root / "s1" / "run.sh"; script.write_text("x")
+    assert "can't be attached" in rf.upload_file(str(script), root)
+    empty = root / "s1" / "empty.pdf"; empty.write_bytes(b"")
+    assert rf.upload_file(str(empty), root) == "That file is empty."
+
+
+def test_an_upload_goes_out_under_a_clean_name():
+    p = Path("/u/s1/0364132a-Alex_Reimburse_-_Flight_1.pdf")
+    assert rf.upload_name(p, None) == "Alex_Reimburse_-_Flight_1.pdf"
+    assert rf.upload_name(p, "Flight receipt 1") == "Flight receipt 1.pdf"
+    assert rf.upload_name(p, "Receipt.pdf") == "Receipt.pdf"
+    assert rf.upload_name(p, "../../etc/x") == "....etcx.pdf"

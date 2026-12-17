@@ -86,8 +86,11 @@ ACT_TOOLS: list[dict[str, Any]] = [
     {"name": "relay_attach", "description": "Attaches a file to a draft, from relay_files (message_id and file). A file someone sent us that goes to "
      "anyone else is cleaned of who sent it first (names, company, contacts, test-report ids, QR codes) and the answer lists preview images of the "
      "cleaned pages: Read them and show Alex before he says ok. Word or Excel from a third party is refused. name: a neutral filename for a cleaned copy. "
+     "Or upload: the full path of a file Alex uploaded in this chat (/root/.claude-alex/uploads/…), for his own files (receipts, "
+     "invoices, his documents): attached as it is, not cleaned; never a third party's file this way. "
      "The approval drops: ask for ok again with the file listed. Nothing is sent.",
-     "inputSchema": _schema({"draft_id": _S, "message_id": _S, "file": _S, "name": _S, "dry_run": _DRY}, ["draft_id", "message_id", "file"]), "annotations": CHANGE},
+     "inputSchema": _schema({"draft_id": _S, "message_id": _S, "file": _S, "upload": {**_S, "description": "Full path of Alex's upload, instead of message_id and file."},
+                             "name": _S, "dry_run": _DRY}, ["draft_id"]), "annotations": CHANGE},
     {"name": "relay_detach", "description": "Removes a file from a draft by its sha256 (from the card's files).",
      "inputSchema": _schema({"draft_id": _S, "sha256": _S}, ["draft_id", "sha256"]), "annotations": CHANGE},
     {"name": "relay_attach_stock", "description": "Builds Relay's stock list for what the email asks about (privacy-checked: no supplier details) and attaches it to a draft.",

@@ -32,3 +32,13 @@ export async function attachFile(ownerId: string, draftId: string, messageId: st
   if (!draft?.owner_ok) throw new RelayError(404, "That draft isn't Alex's.");
   return runFiles(["attach", "--draft", draftId, "--message", messageId, "--file", file, ...(name ? ["--name", name] : []), ...(dryRun ? ["--dry-run"] : [])], 300_000);
 }
+
+/**
+ * Attach a file Alex uploaded in his Claude chat (path under its uploads folder) to a draft of Alex's, as it is: his own
+ * file, so it isn't cleaned. relay_files.py refuses any path outside the uploads folder. name: what it is called in the email.
+ */
+export async function attachUpload(ownerId: string, draftId: string, path: string, name: string | null, dryRun: boolean): Promise<Record<string, unknown>> {
+  const draft = await relayDraftForOwner(draftId, ownerId);
+  if (!draft?.owner_ok) throw new RelayError(404, "That draft isn't Alex's.");
+  return runFiles(["attach-upload", "--draft", draftId, "--path", path, ...(name ? ["--name", name] : []), ...(dryRun ? ["--dry-run"] : [])], 120_000);
+}

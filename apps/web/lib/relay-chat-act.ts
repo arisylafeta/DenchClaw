@@ -8,7 +8,7 @@ import { CHAT_HOLD_SECONDS, MAX_CHAT_SEND, approvalProblems, parseLondonTime, re
 import { readTokenFor } from "./relay-read";
 import { draftFlags } from "./relay-chat-core";
 import { chatDeskWrite } from "./relay-desk";
-import { attachFile } from "./relay-files";
+import { attachFile, attachUpload } from "./relay-files";
 import { attachStockList, changeSender, detachFile, settleStuckSend, suggestStockFilters } from "./relay";
 import { SENDERS, type SenderKey } from "./relay-senders";
 import { parseFills, unfilledGaps } from "./relay-price-core";
@@ -401,8 +401,11 @@ export async function chatAct(tool: string, raw: unknown): Promise<unknown> {
     case "relay_attach": {
       const draftId = need("draft_id");
       const [row] = await queryPg<{ item_id: string }>("select item_id from relay_draft where id = $1", [draftId]);
-      const done = await attachFile(owner.id, draftId, need("message_id"), need("file"), str("name") || null, dryRun);
-      if (!dryRun && row) await addTurn(row.item_id, owner.id, "relay", `Attached "${String(done.file)}" in Alex's Claude chat${done.cleaned ? " (a cleaned copy)" : ""}.`, "all", null);
+      // upload: a file Alex uploaded in the chat (his own, attached as it is); otherwise a file from an email (relay_files).
+      const done = str("upload")
+        ? await attachUpload(owner.id, draftId, str("upload"), str("name") || null, dryRun)
+        : await attachFile(owner.id, draftId, need("message_id"), need("file"), str("name") || null, dryRun);
+      if (!dryRun && row) await addTurn(row.item_id, owner.id, "relay", `Attached "${String(done.file)}" in Alex's Claude chat${done.cleaned ? " (a cleaned copy)" : str("upload") ? " (his upload)" : ""}.`, "all", null);
       return done;
     }
     case "relay_detach": {
