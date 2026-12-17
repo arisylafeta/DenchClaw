@@ -79,6 +79,7 @@ def expiry_transition(row, today):
     An open request stays open until it has an outcome: the Monday digest offers one-click Not filled after 30 days.
     Only a request we put a question to, that went unanswered for 21 days, closes: Not filled, no reply.
     """
+    # same rule as the SQL function demand_is_standing(repeat, spec): repeat, or a standing ask
     if row.get('repeat') or row['kind'] == 'standing':
         return None
     if row['status'] == 'qualifying':
@@ -487,7 +488,8 @@ def merge_profile(cur, row, basis='stated'):
 def expire_demand(cur, today=None):
     today = today or dt.date.today()
     # repeat and demand_status are demand v2 fields (migration 143); read through jsonb so the job also runs before
-    # it is applied. Standing here is the same rule as demand_v.standing: repeat, or spec.intent standing.
+    # it is applied. Standing here (repeat, or kind standing) is the SQL function demand_is_standing(repeat, spec),
+    # migration 143, which demand_v and the paid-deal trigger (144) use: change the rule there and here together.
     cur.execute("""select d.*, coalesce((to_jsonb(l)->>'repeat')::boolean, false) as repeat,
                      to_jsonb(l) ? 'demand_status' as has_v2
                    from crm_bulk_demand d join crm_bulk_listings l on l.id = d.id

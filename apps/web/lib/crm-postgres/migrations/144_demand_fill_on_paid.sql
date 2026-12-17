@@ -9,9 +9,14 @@
 --   once when the buyer gave no quantity. Paid quantities count only in the line's own unit (demand_line_paid, 143);
 --   a deal whose quantity cannot be told leaves a line with a quantity open. A part fill keeps the line open with its
 --   remaining quantity (demand_v). The line is locked first, so two payments at once both count.
--- Needs migration 143. Additive and idempotent; apply after a backup and explicit approval.
+-- Needs migration 143 AND its backfill (scripts/rebattery/demand_v2_backfill.py --apply): the trigger does nothing for a
+-- line whose demand_status is still null, so on a database where the backfill has not run no paid deal would fill
+-- anything. Additive and idempotent; apply after a backup and explicit approval. The offers table is locked first so
+-- lock_timeout covers the wait for creating the trigger.
 begin;
 set local lock_timeout = '3s';
+
+lock table crm_bulk_offers in share row exclusive mode;
 
 create or replace function crm_bulk_offers_fill_demand() returns trigger language plpgsql as $$
 declare line record; paid numeric; wanted numeric;
@@ -21,7 +26,7 @@ begin
   if OLD.stage is not null and OLD.stage not in ('candidate', 'offered', 'negotiating', 'contract_out', 'signed', 'invoiced') then
     return NEW;
   end if;
-  select l.id, l.repeat or coalesce(l.spec->>'intent', '') = 'standing' as standing, l.demand_status,
+  select l.id, demand_is_standing(l.repeat, l.spec) as standing, l.demand_status,
     l.qty_min, l.qty_max, l.qty_source into line
   from crm_bulk_listings l
   where l.kind = 'demand' and l.id in (NEW.bulk_listing_id, NEW.counterpart_id)
