@@ -342,14 +342,14 @@ def backfill_lines(cur, catalogue_ids, report):
                              created_at)
                            values (coalesce(%s, demand_ref_new()), %s, %s, %s, %s,
                              demand_channel_from_source(%s, %s),
-                             case when %s then 'researched' else demand_basis_for_channel(demand_channel_from_source(%s, %s)) end,
+                             demand_basis_for_line(demand_channel_from_source(%s, %s), %s::jsonb),
                              %s, %s, %s, %s, demand_date(%s::text), %s, %s)
                            on conflict (made_from_listing_id) where made_from_listing_id is not null do nothing
                            returning id""",
                         (row["ref"], row["company_id"], row["person_id"], row["quantity"],
                          ctx.get("owner") if ctx.get("owner") in ("Alex", "Ari", "Sean") else None,
-                         row["source_kind"], row["source_label"], estimated, row["source_kind"], row["source_label"],
-                         row["source_label"], row["source_url"], row["source_quote"], row["observed_on"],
+                         row["source_kind"], row["source_label"], row["source_kind"], row["source_label"],
+                         json.dumps(spec), row["source_label"], row["source_url"], row["source_quote"], row["observed_on"],
                          str(spec["needed_by"]) if spec.get("needed_by") else None, row["id"], row["created_at"]))
             made = cur.fetchone()
             if made:
@@ -360,7 +360,9 @@ def backfill_lines(cur, catalogue_ids, report):
                                where r.made_from_listing_id = l.id and l.id = %s""", (row["id"],))
         elif estimated:
             # a header made before this rule (a trigger default from the channel) for a line the data calls an estimate
-            cur.execute("update crm_demand_requests set basis = 'researched' where id = %s and basis = 'stated'", (row["request_id"],))
+            cur.execute("""update crm_demand_requests set basis = demand_basis_for_line(channel, %s::jsonb)
+                           where id = %s and basis = 'stated' and demand_basis_for_line(channel, %s::jsonb) <> 'stated'""",
+                        (json.dumps(spec), row["request_id"], json.dumps(spec)))
             requests_researched += cur.rowcount
         cur.execute("""select r.basis, r.channel, r.channel_detail, r.evidence_url, r.evidence_quote,
                          demand_source_label(r.basis, r.channel, r.channel_detail, r.evidence_url)

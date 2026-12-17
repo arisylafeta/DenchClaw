@@ -577,8 +577,11 @@ def test_backfill_gives_each_request_its_basis_and_archives_researched_open_line
 @needs_db
 def test_a_rerun_marks_an_old_stated_header_researched_when_the_line_says_estimate(cur):
     co = new_company(cur)
-    lid = new_demand(cur, co, spec={"intent": "standing", "basis": "estimated"})  # new-row trigger: basis from channel (stated), line open
-    assert request_of(cur, lid)[0] == "stated"
+    lid = new_demand(cur, co, spec={"intent": "standing", "basis": "estimated"})
+    # a header made before the rule: stated, with the line open
+    cur.execute("update crm_demand_requests set basis = 'stated' where id = (select request_id from crm_bulk_listings where id = %s)", (lid,))
+    cur.execute("update crm_bulk_listings set demand_status = 'open', demand_status_reason = null where id = %s", (lid,))
+    assert request_of(cur, lid)[:4] == ("stated", "email", None, "open")
     report, _ = run_backfill(cur)
     assert report["requests_marked_researched"] >= 1 and request_of(cur, lid)[0] == "researched"
 
@@ -865,3 +868,14 @@ def test_a_unique_violation_in_the_run_rolls_back_with_a_clear_message(cur, tmp_
     with pytest.raises(SystemExit) as err:
         bf.run(conn, argparse.Namespace(apply=False, decisions=None), tmp_path)
     assert conn.rolled_back and "run it again" in str(err.value)
+
+
+@needs_db
+def test_a_new_line_that_calls_itself_an_estimate_is_researched_and_not_open(cur):
+    co = new_company(cur)
+    lid = new_demand(cur, co, spec={"intent": "standing", "basis": "estimated"})   # an email line, no link
+    assert request_of(cur, lid)[:5] == ("researched", "email", None, "archived", "research")
+    assert one(cur, "select demand_basis_for_line('email', '{\"basis\": \"estimated\"}'), demand_basis_for_line('email', '{}'), "
+                    "demand_basis_for_line('research', null)") == ("researched", "stated", "researched")
+    _, queue = run_backfill(cur)
+    assert mine(queue, {lid}, "no_evidence") == [lid]

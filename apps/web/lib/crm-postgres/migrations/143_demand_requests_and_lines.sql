@@ -80,6 +80,12 @@ create or replace function demand_basis_for_channel(channel text) returns text l
   select case when channel = 'research' then 'researched' else 'stated' end
 $$;
 
+-- The default basis of a request made for a demand line: the channel's, except that a line whose spec calls itself an
+-- estimate (spec.basis = 'estimated') is researched. The one rule for the line trigger, the backfill and intake.
+create or replace function demand_basis_for_line(channel text, spec jsonb) returns text language sql immutable as $$
+  select case when spec->>'basis' = 'estimated' then 'researched' else demand_basis_for_channel(channel) end
+$$;
+
 -- Safe date from a free-text field of spec or context ("2026-12-01", or a timestamp starting with that): null when it
 -- is not a date, so one bad value never aborts a write or the backfill.
 create or replace function demand_date(value text) returns date language plpgsql immutable as $$
@@ -274,7 +280,7 @@ begin
     -- crm_bulk_demand writes with "on conflict (id) do nothing": a row that already exists gets nothing made here
     if TG_OP = 'INSERT' and exists (select 1 from crm_bulk_listings where id = NEW.id) then return NEW; end if;
     line_channel := demand_channel_from_source(NEW.source_kind, NEW.source_label);
-    line_basis := demand_basis_for_channel(line_channel);
+    line_basis := demand_basis_for_line(line_channel, NEW.spec);
     if NEW.demand_status is null then
       legacy := demand_status_from_legacy(NEW.status, NEW.closed_reason);
       NEW.demand_status := legacy.status; NEW.demand_status_reason := legacy.reason;
