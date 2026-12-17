@@ -28,15 +28,26 @@ needs_db = pytest.mark.skipif(not DB, reason="needs BULK_TRADES_TEST_DATABASE_UR
     ("92-102 packs across 5 lines", (None, None, "packs", "several")),
     ("not stated", (None, None, None, "missing")),
     ("several packs", (None, None, None, "missing")),
+    ("5 MWh of second-life car batteries", (5, 5, "MWh", "one")),
+    ("200 battery modules", (200, 200, "modules", "one")),
+    ("two Kona 64 kWh packs", (None, None, "kWh", "capacity")),
+    ("around 10 MW / 20 MWh", (None, None, None, "no_unit")),
+    ("< 0.5 MWh", (None, 0.5, "MWh", "range")),
 ])
 def test_quantity_reads_one_ask_and_leaves_the_rest_for_a_person(text, expected):
     assert bf.parse_quantity(text) == expected
+
+
+def test_items_take_the_lines_format():
+    assert bf.parse_quantity("10,000 pcs typical", ["Cells"]) == (10000, 10000, "cells", "one")
+    assert bf.parse_quantity("10,000 pcs typical") == (10000, 10000, "packs", "one")
 
 
 def test_kwh_reads_thousands_and_decimal_commas():
     assert bf.text_kwh("Tesla Megapack 2,503 kWh (TG121316003550)") == 2503
     assert bf.text_kwh("VAG modules, 6,35 kWh") == 6.35
     assert bf.text_kwh("Leaf 40 kWh and Zoe 41 kWh") is None  # two figures: no single unit
+    assert bf.text_kwh("VW MEB packs, 55, 62 and 82 kWh") is None
 
 
 def company(category=None, segment=None, activities=(), specialisms=(), dossier=None):
@@ -91,13 +102,13 @@ def new_company(cur, **fields):
 
 
 def new_demand(cur, company_id, summary="Tesla Model S 90 kWh battery pack", quantity="1 pack", status="open",
-               reason=None, spec=None, context=None, source_kind="email", source_label="Email"):
+               reason=None, spec=None, context=None, source_kind="email", source_label="Email", source_id=None):
     lid = f"v2_{uuid.uuid4().hex[:10]}"
     spec = {"intent": "request", **(spec or {})}
     cur.execute("""insert into crm_bulk_listings (id, kind, party, company_id, summary, quantity, status, closed_reason,
-                     observed_on, source_kind, source_label, spec, context)
-                   values (%s, 'demand', 'V2 test buyer', %s, %s, %s, %s, %s, '2026-12-01', %s, %s, %s::jsonb, %s::jsonb)""",
-                (lid, company_id, summary, quantity, status, reason, source_kind, source_label, json.dumps(spec),
+                     observed_on, source_kind, source_label, source_id, spec, context)
+                   values (%s, 'demand', 'V2 test buyer', %s, %s, %s, %s, %s, '2026-12-01', %s, %s, %s, %s::jsonb, %s::jsonb)""",
+                (lid, company_id, summary, quantity, status, reason, source_kind, source_label, source_id, json.dumps(spec),
                  json.dumps(context or {})))
     return lid
 
@@ -211,7 +222,8 @@ def test_backfill_keeps_legacy_fields_and_wants_and_puts_every_row_in_one_place(
 @needs_db
 def test_a_reviewed_split_turns_one_row_into_lines_of_one_request(cur):
     co = new_company(cur)
-    parent = new_demand(cur, co, summary="Leaf 40 kWh and Zoe ZE40 packs", quantity="4 Leaf, 6 Zoe")
+    parent = new_demand(cur, co, summary="Leaf 40 kWh and Zoe ZE40 packs", quantity="4 Leaf, 6 Zoe",
+                        source_id=f"gmail:{uuid.uuid4().hex}")
     request = one(cur, "select request_id from crm_bulk_listings where id = %s", (parent,))[0]
     report = {}
     bf.load_catalogue(cur, report)
@@ -232,3 +244,31 @@ def test_a_decision_still_marked_todo_is_refused(cur):
     lid = new_demand(cur, co)
     with pytest.raises(SystemExit):
         bf.apply_decisions(cur, {"repeat": [{"line": lid, "quote": "", "confirmed_by": "", "confirmed_on": "", "_todo": "monthly"}]}, {})
+
+
+@needs_db
+def test_writing_an_existing_line_again_makes_no_request_and_reopening_a_duplicate_drops_its_pointer(cur):
+    co = new_company(cur)
+    keeper = new_demand(cur, co)
+    dupe = new_demand(cur, co, status="closed", reason="duplicate", context={"duplicate_of": keeper})
+    cur.execute("update crm_bulk_listings set duplicate_of = %s where id = %s", (keeper, dupe))
+    cur.execute("select count(*) from crm_demand_requests")
+    before = cur.fetchone()[0]
+    # crm_bulk_demand writes this way: the row exists, so nothing is inserted and no request is made
+    cur.execute("""insert into crm_bulk_listings (id, kind, party, company_id, summary, status, spec, context)
+                   values (%s, 'demand', 'V2 test buyer', %s, 'again', 'open', '{"intent": "request"}', '{}')
+                   on conflict (id) do nothing""", (keeper, co))
+    cur.execute("select count(*) from crm_demand_requests")
+    assert cur.fetchone()[0] == before
+    cur.execute("update crm_bulk_listings set status = 'open', closed_reason = null where id = %s", (dupe,))
+    assert one(cur, "select demand_status, duplicate_of from crm_bulk_listings where id = %s", (dupe,)) == ("open", None)
+
+
+@needs_db
+def test_a_rerun_keeps_a_status_a_person_set(cur):
+    co = new_company(cur)
+    lid = new_demand(cur, co, status="closed", reason="other")
+    cur.execute("""update crm_bulk_listings set demand_status = 'not_filled', demand_status_reason = 'price_gap' where id = %s""", (lid,))
+    report = {}
+    bf.backfill_lines(cur, bf.load_catalogue(cur, report), report)
+    assert one(cur, "select demand_status, demand_status_reason from crm_bulk_listings where id = %s", (lid,)) == ("not_filled", "price_gap")

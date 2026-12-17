@@ -119,52 +119,75 @@ def persona_for(company):
 
 # Quantity -----------------------------------------------------------------------------------------------------------
 
-QTY_UNITS = [("packs", r"pack|unit|pcs|pieces|batter|vehicle|car"), ("modules", r"module"), ("cells", r"cell"),
-             ("MWh", r"mwh"), ("kWh", r"kwh"), ("systems", r"container|system|cabinet|megapack|bess"),
-             ("tonnes", r"tonne|ton\b|\bt\b")]
+# A unit word right after the number. Strong words name the unit; weak ones (battery, unit, pieces) say "items" and
+# take the line's format when it has one.
+STRONG_UNITS = [("modules", r"modules?"), ("cells", r"cells?"), ("packs", r"packs?|battery-packs?"), ("MWh", r"mwh"),
+                ("kWh", r"kwh"), ("systems", r"containers?|systems?|cabinets?|megapacks?|bess"), ("tonnes", r"tonnes?|tons?|t")]
+WEAK_UNITS = r"batter(y|ies)|units?|pcs|pieces?|vehicles?|cars?"
 OUR_FLOOR = re.compile(r"our floor|not the buyer|our minimum|we set", re.I)
+NUMBER = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
 
 
 def _num(text):
     return float(text.replace(",", ""))
 
 
-def parse_quantity(text):
-    """(min, max, unit, flag). flag: one, range, several (more than one ask), no_unit, missing. Only one and range
-    carry numbers; the rest go to the hand-check list."""
+def _unit_after(after, formats=()):
+    """The unit named in the first words after a number: (unit, names a capacity). A kWh figure followed by a pack or
+    module word ("64 kWh packs") is the size of one item, not a quantity; an MWh figure is always a total."""
+    words = re.findall(r"[a-z][a-z-]*|[^\sa-z]", after.lower())[:5]
+    weak = None
+    for i, word in enumerate(words):
+        if not re.fullmatch(r"[a-z-]+", word):
+            break  # "10 MW / 20 MWh": a slash or a number ends the phrase
+        for name, rx in STRONG_UNITS:
+            if re.fullmatch(rx, word):
+                if name == "kWh" and any(re.fullmatch(r"packs?|modules?|cells?", w) for w in words[i + 1:]):
+                    return name, True
+                return name, False
+        if weak is None and re.fullmatch(WEAK_UNITS, word):
+            weak = word
+    if weak:
+        fmt = {f.lower() for f in formats}
+        if fmt == {"cells"}:
+            return "cells", False
+        if fmt == {"modules"}:
+            return "modules", False
+        return "packs", False
+    return None, False
+
+
+def parse_quantity(text, formats=()):
+    """(min, max, unit, flag). flag: one, range, several (more than one ask), capacity (a size, not a count), no_unit,
+    missing. Only one and range carry numbers; the rest go to the hand-check list."""
     if not text or not text.strip():
         return None, None, None, "missing"
     t = text.lower()
-    nums = [n for n in re.findall(r"\d[\d,]*(?:\.\d+)?", t) if not re.fullmatch(r"20\d\d", n)]
-    if not nums:
+    matches = [m for m in re.finditer(NUMBER, t) if not re.fullmatch(r"20\d\d", m.group())]
+    if not matches:
         return None, None, None, "missing"
-    unit = None
-    after = t[t.find(nums[0]) + len(nums[0]):][:30]
-    for name, rx in QTY_UNITS:
-        if re.search(rx, after):
-            unit = name
-            break
-    if unit is None:
-        for name, rx in QTY_UNITS:
-            if re.search(rx, t):
-                unit = name
-                break
+    first = matches[0]
+    span = re.match(r"\s*(?:-|–|to)\s*(" + NUMBER + ")", t[first.end():])
+    unit_from = first.end() + (span.end() if span else 0)
+    unit, capacity = _unit_after(t[unit_from:], formats)
+    if capacity:
+        return None, None, unit, "capacity"
     if unit is None:
         return None, None, None, "no_unit"
-    if len(set(nums)) > 2 or re.search(r"lines|then|earlier|monthly|a month|per month|batches|tranche|and \d|\+ ?\d", t):
+    if len({m.group() for m in matches}) > 2 or re.search(r"lines|then|earlier|monthly|a month|per month|batches|tranche|and \d|\+ ?\d", t):
         return None, None, unit, "several"
-    first = _num(nums[0])
-    if first <= 0:
+    value = _num(first.group())
+    if value <= 0:
         return None, None, unit, "missing"
-    span = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*(?:-|–|to)\s*(\d[\d,]*(?:\.\d+)?)", t)
     if span:
-        low, high = sorted((_num(span.group(1)), _num(span.group(2))))
+        low, high = sorted((value, _num(span.group(1))))
         return low, high, unit, "range"
-    if re.search(r"more than|at least|minimum|min\b|\+", t):
-        return first, None, unit, "range"
-    if re.search(r"up to|max\b|maximum", t):
-        return None, first, unit, "range"
-    return first, first, unit, "one"
+    before = t[:first.start()]
+    if re.search(r"(<|below|under|less than|up to|max(imum)?)\s*$", before):
+        return None, value, unit, "range"
+    if re.search(r"(more than|at least|min(imum)?|>|over)\s*$", before) or re.match(r"\s*\+", t[first.end():]):
+        return value, None, unit, "range"
+    return value, value, unit, "one"
 
 
 # Product ------------------------------------------------------------------------------------------------------------
@@ -210,7 +233,9 @@ def line_kwh(row):
 
 
 def text_kwh(text):
-    """The one kWh figure a text states, or None when it states none or several."""
+    """The one kWh figure a text states, or None when it states none or several ("55, 62 and 82 kWh" is several)."""
+    if re.search(r"\d\s*(?:,\s+|/|\s+and\s+|\s+or\s+)\d+(?:\.\d+)?\s*kwh", text or "", re.I):
+        return None
     found = {_kwh_number(x) for x in KWH_TEXT.findall(text or "")}
     return found.pop() if len(found) == 1 else None
 
@@ -258,15 +283,18 @@ def fetch(cur, sql, args=()):
     return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
-def snapshot(cur):
-    """Counts and a checksum of what the backfill must not change: wants, activity and the legacy demand fields."""
-    cur.execute("""select (select count(*) from buyer_interest),
-                          (select md5(coalesce(string_agg(id || coalesce(product_key, '') || coalesce(expires_on::text, '')
-                                  || coalesce(kind, ''), ',' order by id), '')) from buyer_interest),
+def snapshot(cur, skip=()):
+    """Counts and checksums of what the backfill must not change: wants (whole rows but their timestamps), activity and
+    the legacy demand fields. skip: demand rows a reviewed split rewrites or makes, whose wants change by design."""
+    skip = list(skip)
+    cur.execute("""select (select count(*) from buyer_interest where demand_id is null or demand_id <> all(%(skip)s)),
+                          (select md5(coalesce(string_agg((to_jsonb(b) - 'created_at' - 'updated_at')::text, ',' order by id), ''))
+                             from buyer_interest b where demand_id is null or demand_id <> all(%(skip)s)),
                           (select count(*) from crm_bulk_listing_activity),
                           (select md5(string_agg(id || status || coalesce(closed_reason, '') || spec::text || context::text
-                                  || summary, ',' order by id)) from crm_bulk_listings where kind = 'demand'),
-                          (select count(*) from buyer_interest_sync_errors)""")
+                                  || summary, ',' order by id)) from crm_bulk_listings
+                             where kind = 'demand' and id <> all(%(skip)s)),
+                          (select count(*) from buyer_interest_sync_errors)""", {"skip": skip})
     return dict(zip(("wants", "wants_checksum", "activity", "legacy_demand_checksum", "sync_errors"), cur.fetchone()))
 
 
@@ -323,7 +351,13 @@ def backfill_lines(cur, catalogue_ids, report):
         buyer_dates = [d for d in (row["observed_on"], spec.get("confirmed_on"), ctx.get("latest_buyer_response_on")) if d]
         last_confirmed = max(str(d)[:10] for d in buyer_dates) if buyer_dates else None
         # quantity
-        qmin, qmax, qunit, qflag = parse_quantity(row["quantity"])
+        formats_given = _strings(spec.get("formats"))
+        if spec.get("intent") == "request" and isinstance(spec.get("volume"), (int, float)) and spec.get("volume_unit"):
+            # the intake already read the quantity: a request's volume is its quantity (a standing row's is per month)
+            qmin = qmax = float(spec["volume"])
+            qunit, qflag = spec["volume_unit"], "one"
+        else:
+            qmin, qmax, qunit, qflag = parse_quantity(row["quantity"], formats_given)
         qty_flags[qflag] += 1
         source = None
         if qmin is not None or qmax is not None:
@@ -356,13 +390,17 @@ def backfill_lines(cur, catalogue_ids, report):
         # kWh of one unit, only for lines counted in packs, modules or systems (a kWh figure on a cell or kWh line
         # is a total, not a unit)
         unit_kwh = kwh if qunit in ("packs", "modules", "systems") and (qmin or qmax) else None
-        cur.execute("""update crm_bulk_listings set demand_status = %s, demand_status_reason = %s, duplicate_of = %s,
-                         last_confirmed_on = %s,
+        # a re-run fills only what is still empty: a status set by a person or an earlier decisions run stays
+        cur.execute("""update crm_bulk_listings set
+                         demand_status_reason = case when demand_status is null then %s else demand_status_reason end,
+                         demand_status = coalesce(demand_status, %s),
+                         duplicate_of = coalesce(duplicate_of, %s),
+                         last_confirmed_on = coalesce(last_confirmed_on, %s),
                          qty_min = coalesce(qty_min, %s), qty_max = coalesce(qty_max, %s),
                          qty_unit = coalesce(qty_unit, %s), qty_source = coalesce(qty_source, %s),
                          catalogue_id = coalesce(catalogue_id, %s), unit_kwh = coalesce(unit_kwh, %s)
                        where id = %s""",
-                    (status, reason, keeper, last_confirmed, qmin, qmax, qunit if qmin or qmax else None, source, cat,
+                    (reason, status, keeper if reason == "duplicate" else None, last_confirmed, qmin, qmax, qunit if qmin or qmax else None, source, cat,
                      unit_kwh, row["id"]))
         row.update(catalogue_id=cat)
         # hand-check queue
@@ -428,7 +466,10 @@ def backfill_companies(cur, report):
                      and not exists (select 1 from crm_people p where p.company_id = c.id and p.last_interaction_at is not null)
                      and not exists (select 1 from crm_bulk_listings l where l.company_id = c.id
                                      and l.source_kind <> 'research' and coalesce(l.closed_reason, '') <> 'research_profile')
-                     and not exists (select 1 from crm_bulk_offers o where o.company_id = c.id)""")
+                     and not exists (select 1 from crm_bulk_offers o where o.company_id = c.id)
+                     and not exists (select 1 from buyer_interest b where b.company_id = c.id)
+                     and coalesce(c.relationship_stage, '') not in ('Engaged', 'Active', 'Nurture')
+                     and coalesce(c.buyer_stage, '') not in ('Responded', 'Qualified', 'Customer', 'Bidding', 'In conversation')""")
     report["prospects"] = cur.rowcount
     cur.execute("""select count(*) from crm_companies where account_state = 'prospect' and outreach_tier is null
                      and source in ('Web research', 'Buyer discovery')""")
@@ -445,6 +486,17 @@ def d1_check(cur):
           (select count(*) from crm_bulk_listings l where l.company_id = c.id and l.closed_reason = 'bought_from_us') as bought_rows,
           (select count(*) from buyer_interest b where b.company_id = c.id and b.kind = 'bought') as bought_wants
         from crm_companies c where c.outreach_tier = 'D1' order by c.name""")
+
+
+def split_ids(cur, decisions):
+    """The demand rows a decisions file's splits rewrite (line 1) or make (lines 2 and on)."""
+    ids = []
+    for item in decisions.get("splits", []):
+        cur.execute("select id from crm_bulk_listings where kind = 'demand' and (ref = %s or id = %s)", (item["line"], item["line"]))
+        found = cur.fetchone()
+        if found:
+            ids += [found[0]] + [f"{found[0]}_l{n}" for n in range(2, len(item["lines"]) + 1)]
+    return ids
 
 
 def decisions_template(queue, persona_rows):
@@ -503,7 +555,7 @@ def apply_decisions(cur, decisions, report):
                                  source_label, source_url, source_quote, spec, context, request_id, line_no, qty_min,
                                  qty_max, qty_unit, qty_source, catalogue_id, last_confirmed_on, lane)
                                select %(new_id)s, kind, party, company_id, person_id, contact, email, %(summary)s, null,
-                                 location, status, closed_reason, observed_on, source_kind, source_id, source_thread,
+                                 location, status, closed_reason, observed_on, source_kind, null, source_thread,
                                  source_label, source_url, source_quote, %(spec)s::jsonb,
                                  context || jsonb_build_object('split_from', id), request_id, %(line_no)s, %(qty_min)s,
                                  %(qty_max)s, %(qty_unit)s, %(qty_source)s, %(catalogue_id)s, last_confirmed_on, lane
@@ -597,13 +649,15 @@ def main():
         raise SystemExit("migration 143 is not applied")
     cur.execute("set local lock_timeout = '3s'")
     report = {"mode": "apply" if args.apply else "preview"}
-    before = snapshot(cur)
+    decisions = json.loads(Path(args.decisions).read_text()) if args.decisions else {}
+    skip = split_ids(cur, decisions)
+    before = snapshot(cur, skip)
     catalogue_ids = load_catalogue(cur, report)
     queue = backfill_lines(cur, catalogue_ids, report)
     persona_rows = backfill_companies(cur, report)
-    if args.decisions:
-        apply_decisions(cur, json.loads(Path(args.decisions).read_text()), report)
-    after = snapshot(cur)
+    if decisions:
+        apply_decisions(cur, decisions, report)
+    after = snapshot(cur, skip)
     report["unchanged"] = {k: before[k] == after[k] for k in before}
     report["before"], report["after"] = before, after
     checks(cur, report)
@@ -618,7 +672,7 @@ def main():
     problems = []
     if not report["unchanged"]["wants_checksum"]:
         problems.append("buyer wants changed")
-    if not report["unchanged"]["legacy_demand_checksum"] and not (report.get("decisions") or {}).get("splits"):
+    if not report["unchanged"]["legacy_demand_checksum"]:
         problems.append("legacy demand fields changed")
     if not report["checks"]["every_row_in_one_place"]["ok"]:
         problems.append("a demand row is not in exactly one place")

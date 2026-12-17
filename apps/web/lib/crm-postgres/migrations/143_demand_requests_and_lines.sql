@@ -126,16 +126,16 @@ do $$ begin
   -- Archived: rows that were never demand, kept but never shown.
   if not exists (select 1 from pg_constraint where conname = 'crm_bulk_listings_demand_status_reason_check') then
     alter table crm_bulk_listings add constraint crm_bulk_listings_demand_status_reason_check check (
-      (demand_status is distinct from 'not_filled' or demand_status_reason in (
+      (demand_status is distinct from 'not_filled' or demand_status_reason is not null and demand_status_reason in (
         'no_supply', 'price_gap', 'bought_elsewhere', 'lost_to_our_buyer', 'spec_changed', 'no_reply',
         'no_longer_needed', 'stopped_buying', 'lapsed', 'not_a_fit'))
-      and (demand_status is distinct from 'archived' or demand_status_reason in (
+      and (demand_status is distinct from 'archived' or demand_status_reason is not null and demand_status_reason in (
         'research', 'offer_reply', 'duplicate', 'moved_to_profile', 'recycling', 'supply', 'not_demand', 'other'))
       and (demand_status not in ('open', 'filled') or demand_status_reason is null));
   end if;
   if not exists (select 1 from pg_constraint where conname = 'crm_bulk_listings_duplicate_of_check') then
     alter table crm_bulk_listings add constraint crm_bulk_listings_duplicate_of_check check (
-      duplicate_of is null or (duplicate_of <> id and demand_status_reason = 'duplicate'));
+      duplicate_of is null or (duplicate_of <> id and demand_status = 'archived' and demand_status_reason = 'duplicate'));
   end if;
   -- Repeat needs the buyer's words.
   if not exists (select 1 from pg_constraint where conname = 'crm_bulk_listings_repeat_quote_check') then
@@ -202,28 +202,37 @@ $$;
 --   demand_status follows status and closed_reason, unless the writer sets demand_status or its reason in the same
 --   statement.
 create or replace function crm_bulk_listings_demand_v2() returns trigger language plpgsql as $$
-declare legacy record; new_request text;
+declare legacy record; new_request text; request_ref text;
 begin
   if NEW.kind <> 'demand' then return NEW; end if;
-  if TG_OP = 'INSERT' then
+  if TG_OP = 'INSERT' or OLD.kind is distinct from 'demand' then
+    -- crm_bulk_demand writes with "on conflict (id) do nothing": a row that already exists gets nothing made here
+    if TG_OP = 'INSERT' and exists (select 1 from crm_bulk_listings where id = NEW.id) then return NEW; end if;
     if NEW.demand_status is null then
       legacy := demand_status_from_legacy(NEW.status, NEW.closed_reason);
       NEW.demand_status := legacy.status; NEW.demand_status_reason := legacy.reason;
     end if;
     if NEW.last_confirmed_on is null then
-      NEW.last_confirmed_on := coalesce(nullif(NEW.spec->>'confirmed_on', '')::date, NEW.observed_on);
+      -- the buyer's own dates only: asked, confirmed, last answered
+      NEW.last_confirmed_on := greatest(NEW.observed_on,
+        case when NEW.spec->>'confirmed_on' ~ '^\d{4}-\d{2}-\d{2}$' then (NEW.spec->>'confirmed_on')::date end,
+        case when NEW.context->>'latest_buyer_response_on' ~ '^\d{4}-\d{2}-\d{2}' then left(NEW.context->>'latest_buyer_response_on', 10)::date end);
     end if;
     if NEW.request_id is null then
+      -- the request takes the line's code unless another request already holds it
+      request_ref := case when NEW.ref is not null and not exists (select 1 from crm_demand_requests where ref = NEW.ref)
+                          then NEW.ref else demand_request_ref_new() end;
       insert into crm_demand_requests (ref, company_id, person_id, owner, channel, channel_detail, evidence_url,
                                        evidence_quote, asked_on, needed_by, made_from_listing_id)
-      values (coalesce(NEW.ref, demand_request_ref_new()), NEW.company_id, NEW.person_id,
+      values (request_ref, NEW.company_id, NEW.person_id,
               case when NEW.context->>'owner' in ('Alex', 'Ari', 'Sean') then NEW.context->>'owner' end,
               demand_channel_from_source(NEW.source_kind, NEW.source_label), NEW.source_label, NEW.source_url,
-              NEW.source_quote, NEW.observed_on, nullif(NEW.spec->>'needed_by', '')::date, NEW.id)
+              NEW.source_quote, NEW.observed_on,
+              case when NEW.spec->>'needed_by' ~ '^\d{4}-\d{2}-\d{2}$' then (NEW.spec->>'needed_by')::date end, NEW.id)
       -- a row deleted and written again under the same id keeps its request
       on conflict (made_from_listing_id) where made_from_listing_id is not null do update set updated_at = now()
       returning id into new_request;
-      NEW.request_id := new_request; NEW.line_no := 1;
+      NEW.request_id := new_request; NEW.line_no := coalesce(NEW.line_no, 1);
     end if;
   elsif (OLD.status is distinct from NEW.status or OLD.closed_reason is distinct from NEW.closed_reason)
         and OLD.demand_status is not distinct from NEW.demand_status
@@ -231,6 +240,8 @@ begin
     legacy := demand_status_from_legacy(NEW.status, NEW.closed_reason);
     NEW.demand_status := legacy.status; NEW.demand_status_reason := legacy.reason;
   end if;
+  -- only an archived duplicate points at the line it duplicates; reopening it drops the pointer
+  if NEW.demand_status_reason is distinct from 'duplicate' then NEW.duplicate_of := null; end if;
   return NEW;
 end $$;
 
@@ -415,9 +426,10 @@ select v.id, v.ref, v.request_id, v.request_ref, v.line_no, v.follows_request_id
   v.demand_status, v.demand_status_reason, v.filled_short, v.duplicate_of,
   v.unit_kwh, v.est_kwh, round(v.est_value_eur, 0) as est_value_eur,
   case when v.est_kwh >= 400 or v.est_value_eur >= 20000 then 'bulk'
-       when v.est_kwh is not null or v.est_value_eur is not null then 'small'
-       -- up to 3 packs with no price: no EV pack holds 134 kWh, so they stay under 400 kWh
-       when v.qty_unit = 'packs' and v.buyer_qty <= 3 and v.price_ceiling is null then 'small'
+       -- small only when the kWh is known, and the value is known too or there is no price to value
+       when v.est_kwh is not null and (v.est_value_eur is not null or v.price_ceiling is null) then 'small'
+       -- one pack: no pack holds 400 kWh
+       when v.qty_unit = 'packs' and v.buyer_qty <= 1 and v.price_ceiling is null then 'small'
        else 'unknown' end as size,
   f.filled_qty, coalesce(f.deals_paid, 0) as deals_paid,
   case when v.buyer_qty is not null and f.filled_qty is not null then greatest(v.buyer_qty - f.filled_qty, 0) end as remaining_qty,
@@ -433,9 +445,9 @@ drop view if exists company_summary_v;
 create view company_summary_v as
 with lines as (
   select company_id,
-    count(*) filter (where demand_status = 'open') as open_lines,
+    count(distinct l.id) filter (where demand_status = 'open') as open_lines,
     count(distinct request_id) filter (where demand_status = 'open') as open_requests,
-    count(*) filter (where demand_status = 'open' and repeat) as repeat_lines,
+    count(distinct l.id) filter (where demand_status = 'open' and repeat) as repeat_lines,
     array_remove(array_agg(distinct f.value) filter (where demand_status in ('open', 'filled')), null) as line_formats
   from crm_bulk_listings l
   left join lateral jsonb_array_elements_text(case when jsonb_typeof(l.spec->'formats') = 'array' then l.spec->'formats' end) f(value) on true
