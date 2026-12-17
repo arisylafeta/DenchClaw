@@ -165,6 +165,21 @@ alter table crm_bulk_listings add column if not exists repeat_quote text;
 alter table crm_bulk_listings add column if not exists repeat_confirmed_on date;
 alter table crm_bulk_listings add column if not exists repeat_confirmed_by text;
 alter table crm_bulk_listings add column if not exists last_confirmed_on date;
+
+-- THE buyer's last word on a line, and the one re-confirm rule. Every reader (demand_v, the wants sync's last_seen, the
+-- supply matches, the Monday digest, the screens) takes the date and the "due" flag from here, never from its own
+-- expression. The date is the latest of: the line's first date (falls back to its creation date), the spec's and
+-- context's confirmation dates, the stored last_confirmed_on (set on insert and by a paid deal) and a repeat
+-- confirmation. It is never null, so "no last word" cannot happen: a line with no buyer date counts from when it was made.
+create or replace function demand_last_word(l crm_bulk_listings) returns date language sql stable as $$
+  select greatest(coalesce(l.observed_on, l.created_at::date, current_date),
+    demand_last_confirmed(l.observed_on, l.spec, l.context), l.last_confirmed_on, l.repeat_confirmed_on)
+$$;
+
+-- How long a standing buyer's word stays fresh. Plan decision 6: 3 months, asked per buyer, not per line.
+create or replace function demand_reconfirm_after() returns interval language sql immutable as $$
+  select interval '3 months'
+$$;
 alter table crm_bulk_listings add column if not exists catalogue_id text;
 alter table crm_bulk_listings add column if not exists product_family text;
 alter table crm_bulk_listings add column if not exists generation text;
@@ -543,6 +558,7 @@ with lines as (
   select l.*,
     r.ref as request_ref, r.owner as request_owner, r.channel, r.channel_detail, r.basis, r.evidence_url,
     r.evidence_quote, r.evidence_checked_on, r.total_quantity, r.batch_rule, r.price_rule, r.follows_request_id,
+    demand_last_word(l) as last_word,
     nullif(l.spec->>'max_price', '')::numeric as price_ceiling,
     -- the buyer's quantity only; a floor we set ourselves does not size a line
     case when coalesce(l.qty_source, 'buyer') = 'buyer' then coalesce(l.qty_max, l.qty_min) end as buyer_qty
@@ -590,7 +606,11 @@ select v.id, v.ref, v.request_id, v.request_ref, v.line_no, v.follows_request_id
   v.price_ceiling, v.spec->>'price_currency' as price_currency, v.spec->>'price_unit' as price_unit,
   v.spec->>'price_terms' as price_terms, v.spec->>'price_destination' as price_destination,
   v.substitutes, v.spec->>'volume' as volume_per_month, v.spec->>'volume_unit' as volume_unit,
-  v.observed_on as asked_on, v.last_confirmed_on, o.last_offered_on,
+  v.observed_on as asked_on, v.last_word as last_confirmed_on, o.last_offered_on,
+  -- an open standing line whose buyer has not spoken for demand_reconfirm_after(). Other lines are never due: a closed
+  -- line needs no confirming and a one-off ask is not re-asked. The digest groups this per buyer.
+  (v.demand_status = 'open' and demand_is_standing(v.repeat, v.spec)
+    and v.last_word <= (current_date - demand_reconfirm_after())::date) as reconfirm_due,
   v.repeat, v.repeat_quote, v.repeat_confirmed_on,
   demand_is_standing(v.repeat, v.spec) as standing,
   v.demand_status, v.demand_status_reason, v.filled_short, v.duplicate_of,

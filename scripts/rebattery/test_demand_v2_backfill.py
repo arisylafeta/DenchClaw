@@ -697,6 +697,73 @@ def test_a_single_volume_does_not_hide_a_wider_range_in_the_text(cur):
     assert flagged == {off: "volume_text_mismatch", box: "container"}
 
 
+# The buyer's last word and the re-confirm rule: one function, one interval -----------------------------------------
+
+def v_row(cur, lid):
+    return one(cur, "select last_confirmed_on::text, reconfirm_due from demand_v where id = %s", (lid,))
+
+
+@needs_db
+def test_reconfirm_after_is_three_months(cur):
+    assert one(cur, "select demand_reconfirm_after() = interval '3 months'")[0] is True
+
+
+@needs_db
+def test_demand_v_last_confirmed_on_is_the_latest_buyer_date_not_the_stored_column(cur):
+    co = new_company(cur)
+    lid = new_demand(cur, co, spec={"intent": "standing", "basis": "stated", "confirmed_on": "2026-12-03T09:00:00Z"})
+    assert v_row(cur, lid)[0] == "2026-12-03"
+    cur.execute("update crm_bulk_listings set repeat_confirmed_on = '2026-12-05' where id = %s", (lid,))
+    assert v_row(cur, lid)[0] == "2026-12-05"          # a repeat confirmation counts, the stored column did not move
+    cur.execute("update crm_bulk_listings set last_confirmed_on = '2026-12-10' where id = %s", (lid,))
+    assert v_row(cur, lid)[0] == "2026-12-10"
+    assert one(cur, "select demand_last_word(l)::text from crm_bulk_listings l where id = %s", (lid,))[0] == "2026-12-10"
+
+
+@needs_db
+def test_reconfirm_is_due_for_an_open_standing_line_after_three_months(cur):
+    co = new_company(cur)
+    old = new_demand(cur, co, spec={"intent": "standing", "basis": "stated"})
+    fresh = new_demand(cur, co, spec={"intent": "standing", "basis": "stated"})
+    cur.execute("update crm_bulk_listings set observed_on = current_date - 200, last_confirmed_on = current_date - 100 where id = %s", (old,))
+    cur.execute("update crm_bulk_listings set observed_on = current_date - 200, last_confirmed_on = current_date - 20 where id = %s", (fresh,))
+    assert v_row(cur, old)[1] is True
+    assert v_row(cur, fresh)[1] is False
+    # the buyer speaks again: no longer due
+    cur.execute("update crm_bulk_listings set repeat_confirmed_on = current_date where id = %s", (old,))
+    assert v_row(cur, old)[1] is False
+
+
+@needs_db
+def test_reconfirm_boundary_is_exactly_the_interval(cur):
+    co = new_company(cur)
+    lid = new_demand(cur, co, spec={"intent": "standing", "basis": "stated"})
+    cur.execute("update crm_bulk_listings set observed_on = current_date - 400, last_confirmed_on = (current_date - demand_reconfirm_after())::date where id = %s", (lid,))
+    assert v_row(cur, lid)[1] is True
+    cur.execute("update crm_bulk_listings set last_confirmed_on = (current_date - demand_reconfirm_after())::date + 1 where id = %s", (lid,))
+    assert v_row(cur, lid)[1] is False
+
+
+@needs_db
+def test_reconfirm_is_never_due_for_one_off_asks_or_closed_lines(cur):
+    co = new_company(cur)
+    one_off = new_demand(cur, co, spec={"intent": "request"})
+    closed = new_demand(cur, co, spec={"intent": "standing", "basis": "stated"}, status="closed", reason="expired")
+    for lid in (one_off, closed):
+        cur.execute("update crm_bulk_listings set observed_on = current_date - 400, last_confirmed_on = current_date - 400 where id = %s", (lid,))
+        assert v_row(cur, lid)[1] is False
+
+
+@needs_db
+def test_a_line_with_no_buyer_date_counts_from_when_it_was_made(cur):
+    co = new_company(cur)
+    lid = new_demand(cur, co, spec={"intent": "standing", "basis": "stated"})
+    cur.execute("update crm_bulk_listings set observed_on = null, last_confirmed_on = null, context = '{}'::jsonb, "
+                "created_at = now() - interval '5 months' where id = %s", (lid,))
+    last, due = v_row(cur, lid)
+    assert last is not None and due is True
+
+
 @needs_db
 def test_bad_dates_in_spec_and_context_do_not_abort_the_backfill(cur):
     co = new_company(cur)
