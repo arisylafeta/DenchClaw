@@ -57,3 +57,17 @@ def test_writing_a_reply_needs_the_read_token_from_relay_email():
 def test_relay_write_can_rewrite_an_email_that_goes_with_the_reply():
     write = {t["name"]: t for t in rc.TOOLS}["relay_write"]
     assert "draft_id" in write["inputSchema"]["properties"]
+
+
+def test_the_not_filled_reasons_agree_with_the_crm_and_the_database():
+    import re
+    from pathlib import Path
+    web = Path(__file__).resolve().parents[2] / "apps" / "web" / "lib"
+    core = (web / "relay-wants-core.ts").read_text()
+    ts = re.search(r"NOT_FILLED_REASONS = \[(.*?)\] as const", core, re.S).group(1)
+    assert tuple(re.findall(r'"([a-z_]+)"', ts)) == rc.NOT_FILLED_REASONS
+    sql = (web / "crm-postgres" / "migrations" / "143_demand_requests_and_lines.sql").read_text()
+    for reason in rc.NOT_FILLED_REASONS:
+        assert f"'{reason}'" in sql
+    close = next(t for t in rc.ACT_TOOLS if t["name"] == "relay_want_close")
+    assert all(r in close["description"] for r in rc.NOT_FILLED_REASONS)

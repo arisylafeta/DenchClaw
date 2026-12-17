@@ -83,8 +83,8 @@ def expiry_transition(row, today):
         return None
     if row['status'] == 'qualifying':
         # Entry date explains the wait; only actually sending the question starts expiry.
-        asked = row.get('qualify_asked_on') or row.get('qualify_entered_on')
-        if row.get('qualify_asked_on') is None:
+        asked = row.get('qualify_asked_on')
+        if asked is None:
             return 'question_not_sent'
         confirmed = row.get('confirmed_on')
         if confirmed is not None and confirmed > asked:
@@ -486,46 +486,25 @@ def merge_profile(cur, row, basis='stated'):
 
 def expire_demand(cur, today=None):
     today = today or dt.date.today()
-    # repeat is a demand v2 field (migration 143); read through jsonb so the job also runs before it is applied
-    cur.execute("""select d.*, coalesce((to_jsonb(l)->>'repeat')::boolean, false) as repeat
+    # repeat and demand_status are demand v2 fields (migration 143); read through jsonb so the job also runs before
+    # it is applied. Standing here is the same rule as demand_v.standing: repeat, or spec.intent standing.
+    cur.execute("""select d.*, coalesce((to_jsonb(l)->>'repeat')::boolean, false) as repeat,
+                     to_jsonb(l) ? 'demand_status' as has_v2
                    from crm_bulk_demand d join crm_bulk_listings l on l.id = d.id
                    where d.status in ('open', 'qualifying') for update of l""")
     changes = []
     for row in cur.fetchall():
         action = expiry_transition(row, today)
-        if action == 'question_not_sent':
+        if action == 'expired':
+            # the question went unanswered: Not filled, no reply. One statement, so the v2 status is set with the
+            # legacy close and never derived from it.
+            if row['has_v2']:
+                cur.execute("""update crm_bulk_listings set status = 'closed', closed_reason = 'expired',
+                                 demand_status = 'not_filled', demand_status_reason = 'no_reply', updated_at = now()
+                               where id = %s""", (row['id'],))
+            else:
+                cur.execute("""update crm_bulk_demand set status = 'closed', closed_reason = 'expired',
+                                 updated_at = now() where id = %s""", (row['id'],))
+        if action:
             changes.append({'id': row['id'], 'action': action})
-            continue
-        if not action:
-            continue
-        if action == 'moved_to_profile':
-            if not row.get('company_id'):
-                entity = resolve_entity(cur, row.get('email'), row.get('contact'), row.get('buyer'))
-                company_id = entity['company_id']
-                if not company_id:
-                    company_id = 'lead_' + str(uuid.uuid4())
-                    cur.execute("insert into crm_companies (id, name, purpose, source) values (%s, %s, '{Buyer}', 'Inbound')",
-                                (company_id, row['buyer']))
-                row['company_id'] = company_id
-                cur.execute("update crm_bulk_demand set company_id = %s where id = %s", (company_id, row['id']))
-                person_id = row.get('person_id') or entity.get('person_id')
-                if person_id:
-                    cur.execute("update crm_people set company_id = coalesce(company_id, %s) where id = %s", (company_id, person_id))
-            merge_profile(cur, row)
-        if action == 'qualifying':
-            cur.execute("""update crm_bulk_demand set status = 'qualifying', qualify_question = 'Still buying?',
-                           qualify_entered_on = %s, qualify_asked_on = null,
-                           match_hash = null, supply_match_hash = null, updated_at = now() where id = %s""", (today, row['id']))
-        else:
-            cur.execute("""update crm_bulk_demand set status = 'closed', closed_reason = %s,
-              moved_to = %s, updated_at = now() where id = %s""",
-              (action, 'company_profile' if action == 'moved_to_profile' else None, row['id']))
-            if action == 'expired':
-                # the question went unanswered: say so on the v2 status (migration 143), where it exists
-                cur.execute("""select 1 from information_schema.columns
-                               where table_name = 'crm_bulk_listings' and column_name = 'demand_status'""")
-                if cur.fetchone():
-                    cur.execute("""update crm_bulk_listings set demand_status = 'not_filled', demand_status_reason = 'no_reply'
-                                   where id = %s""", (row['id'],))
-        changes.append({'id': row['id'], 'action': action})
     return changes

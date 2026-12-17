@@ -94,14 +94,14 @@ describe("NextActionPanel", () => {
 });
 
 describe("ReviewBar", () => {
-  const review = { state: "needs_review", added_by: "marketplace import", reasons: ["about 704 kWh (at least 300)", "asks to buy"], size: { total_kwh: 704, est_value_eur: 17600 } };
+  const review = { state: "needs_review", added_by: "marketplace import", reasons: ["about 704 kWh (at least 400)", "asks to buy"], size: { total_kwh: 704, est_value_eur: 17600 } };
 
   it("shows why an import was let in, and approves it", async () => {
     const fetchMock = ok(); vi.stubGlobal("fetch", fetchMock);
     const onChanged = vi.fn();
     render(<ReviewBar listingId="l1" review={review} onChanged={onChanged} />);
     expect(screen.getByText(/To review: added from marketplace import, about 704 kWh/)).toBeInTheDocument();
-    expect(screen.getByText("about 704 kWh (at least 300). asks to buy.")).toBeInTheDocument();
+    expect(screen.getByText("about 704 kWh (at least 400). asks to buy.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "It's a bulk deal" }));
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(fetchMock.mock.calls[0][0]).toBe("/api/bulk-listings/l1/review");
