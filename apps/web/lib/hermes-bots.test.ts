@@ -29,19 +29,19 @@ describe("hermes bots", () => {
 		const fresh = row("private-new", "private", 2);
 		expect(conversationTitle(main, [main, fresh], "user-1", {})).toBe("Enricho");
 		expect(conversationTitle(fresh, [main, fresh], "user-1", {})).toBe("private-new");
-		expect(conversationTitle(undefined, [], "user-1", { profile: "auctions", title: "Bot Chat" })).toBe("Auctions");
+		expect(conversationTitle(undefined, [], "user-1", { profile: "dismantlercampaigns", title: "Bot Chat" })).toBe("Dismantler Campaigns");
 		expect(conversationTitle(undefined, [], "user-1", { profile: "enricho", title: "Bot Chat" })).toBe("Bot Chat");
 	});
 
-	it("shares Sourcing Requests, Support and Recycling Requests like Enricho", () => {
-		for (const profile of ["sorcerer", "support", "recyclops", "haulie"]) {
+	it("shares Sourcing Requests, Support, Recycling Requests and Auctions like Enricho", () => {
+		for (const profile of ["sorcerer", "support", "recyclops", "haulie", "auctions"]) {
 			expect(botConfig(profile)).toMatchObject({ mode: "single", scope: "shared", freshChats: true });
 			expect(startsFreshChat(profile)).toBe(true);
 		}
 	});
 
 	it("still treats the single-session bots as one main session", () => {
-		for (const profile of ["dismantlercampaigns", "auctions", "usersuccess"]) {
+		for (const profile of ["dismantlercampaigns", "usersuccess"]) {
 			expect(botConfig(profile).mode).toBe("single");
 			expect(startsFreshChat(profile)).toBe(false);
 		}
