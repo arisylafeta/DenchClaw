@@ -117,6 +117,27 @@ describe.skipIf(!TEST_URL)("inbox check proposals", () => {
     expect((await pg.queryPg("select fee_eur from crm_bulk_demand where id = $1", [first.id]))[0].fee_eur).toBeNull();
   });
 
+  it("makes a new demand card one request with a line, and a second card from the same email its next line", async () => {
+    const email = `request-${crypto.randomUUID()}@example.test`, source = `msg-${crypto.randomUUID()}`;
+    const card = async (wants: string, family: string) => {
+      const [row] = await pg.queryPg<{ id: string }>(
+        `insert into crm_bulk_trade_proposals (kind, proposed, summary, quote, source_kind, source_id, source_label, source_url, source_at)
+         values ('possible_demand', $1, 'Summary', 'we want both', 'gmail', $2, 'Gmail · buyer', 'https://mail/x', '2026-12-01') returning id::text as id`,
+        [JSON.stringify({ buyer: "Request Buyer", email, wants, product_family: family, kind: "request", volume: 5, volume_unit: "packs" }), source]);
+      return row.id;
+    };
+    expect(await proposals.decideProposal(await card("Kona packs", "kona"), "accept", user)).toMatchObject({ ok: true });
+    expect(await proposals.decideProposal(await card("Leaf packs", "leaf"), "accept", user)).toMatchObject({ ok: true });
+    const lines = await pg.queryPg<{ line_no: number; source_id: string | null; qty_min: string | null; channel: string; basis: string; evidence_quote: string; ref: string; request_ref: string }>(
+      `select l.line_no, l.source_id, l.qty_min, r.channel, r.basis, r.evidence_quote, l.ref, r.ref as request_ref
+       from crm_bulk_listings l join crm_demand_requests r on r.id = l.request_id where l.email = $1 order by l.line_no`, [email]);
+    expect(lines.map((l) => l.line_no)).toEqual([1, 2]);
+    expect(lines[0]).toMatchObject({ source_id: source, channel: "email", basis: "stated", evidence_quote: "we want both", qty_min: "5" });
+    expect(lines[1].source_id).toBeNull();
+    expect(lines[0].ref).toBe(lines[0].request_ref);
+    expect(await pg.queryPg("select id from crm_demand_requests where source_key = $1", [`email:${source}`])).toHaveLength(1);
+  });
+
   it("undoes demand inserts and updates without a trade, and refuses conflicting human edits", async () => {
     const email = `undo-demand-${crypto.randomUUID()}@example.test`;
     const first = await propose("possible_demand", null, {

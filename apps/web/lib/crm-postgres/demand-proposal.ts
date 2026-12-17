@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { PgTransaction } from '../postgres';
 import { cleanSpec, demandFee, parseDemandInput } from '../bulk-demand';
 import { loadRegistry } from './bulk-registry';
+import { addDemandLine, createDemandRequest, requestForSource } from './demand-request';
 
 const text = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : null;
 const KEYS = ['kind','basis','buyer','company_id','person_id','contact','email','wants','quantity','location',
@@ -77,7 +78,15 @@ export async function acceptDemand(client: PgTransaction, p: Record<string, any>
   const keys = KEYS.filter(k => k in data);
   const values = keys.map(k => k === 'spec' ? JSON.stringify(data[k]) : data[k]);
   if (before) await client.query(`update crm_bulk_demand set ${keys.map((k,i)=>`${k}=$${i+2}`).join(',')},updated_at=now() where id=$1`, [id,...values]);
-  else await client.query(`insert into crm_bulk_demand(id,${keys.join(',')},created_by) values($1,${keys.map((_,i)=>`$${i+2}`).join(',')},$${keys.length+2})`, [id,...values,userId]);
+  else {
+    // A new row is a line of a request. Cards from one email, call or message share its request (one line each).
+    const line = { id, ...Object.fromEntries(keys.map(k => [k, data[k] ?? null])) };
+    const sourceKey = `${data.source_kind}:${p.source_id}`;
+    const requestId = await requestForSource(client, sourceKey);
+    if (requestId) await addDemandLine(client, requestId, { ...line, source_id: null });
+    else await createDemandRequest(client, { basis: 'stated', source_key: sourceKey, channel_detail: text(p.source_label) ?? undefined,
+      evidence_url: text(p.source_url), evidence_quote: text(p.quote) }, [line]);
+  }
   const after = (await client.query('select to_jsonb(d) as snapshot from crm_bulk_demand d where id=$1', [id])).rows[0].snapshot;
   // JSON normalisation is handled by PostgreSQL to preserve dates and numeric representations.
   const beforeSnapshot = before?.snapshot ?? null;

@@ -499,8 +499,11 @@ def apply(conn, args):
                 survey.link(cur, row)
                 new = survey.insert(cur, row)
                 if new and box["status"] != "open":
-                    cur.execute("""update crm_bulk_demand set status = 'closed', closed_reason = %s
-                                   where source_kind = %s and source_id = %s""", (box["status"], source_kind, row["source_id"]))
+                    # every line of the request closes, not only the one that carries the source id
+                    cur.execute("""update crm_bulk_listings set status = 'closed', closed_reason = %s
+                                   where kind = 'demand' and request_id = (select request_id from crm_bulk_listings
+                                     where kind = 'demand' and source_kind = %s and source_id = %s)""",
+                                (box["status"], source_kind, row["source_id"]))
                 added += new
                 print(f"{'add' if new else 'already in'}: {r['name']} | {box['kind']} {box['status']} | {box['wants'][:70]}")
             values = profile_values(r.get("profile") or {}, r.get("other_facts") or [], r.get("summary"))

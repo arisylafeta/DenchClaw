@@ -1,0 +1,228 @@
+"""Demand v2 intake (migration 147 and demand_intake.py): one request header plus one line per product.
+
+The rule tests run anywhere. The database tests run only against the disposable CRM test database
+(scripts/rebattery/crm-test-db.sh up). The function needs crm_demand_requests.basis and evidence_checked_on from
+migration 143's extension; until that is on this branch the fixture adds them inside the rolled-back transaction.
+"""
+import json
+import os
+import uuid
+
+import pytest
+
+import demand_intake as di
+import demand_survey_import as survey
+import demand_v2_backfill as bf
+
+DB = os.environ.get("BULK_TRADES_TEST_DATABASE_URL")
+needs_db = pytest.mark.skipif(not DB, reason="needs BULK_TRADES_TEST_DATABASE_URL")
+
+ASK = {"buyer": "Intake Buyer", "wants": "Hyundai Kona and Nissan Leaf packs for conversions", "kind": "request",
+       "basis": None, "status": "qualifying", "quantity": "10 packs", "volume": 10, "volume_unit": "packs",
+       "needed_by": "2027-02-01", "email": "buyer@intake.test", "observed_on": "2026-12-10", "spec": {"formats": ["Packs"]},
+       "source_kind": "email", "source_id": "email:m1", "source_label": "Gmail", "source_url": "https://mail/m1",
+       "source_quote": "we need Kona and Leaf packs", "product_family": "kona"}
+
+
+# Rules --------------------------------------------------------------------------------------------------------------
+
+def test_a_single_product_ask_stays_one_line():
+    row = {**ASK, "wants": "Hyundai Kona 64 kWh packs"}
+    assert di.product_lines(row) == [{}]
+    [line] = di.build_lines(row)
+    assert line["wants"] == "Hyundai Kona 64 kWh packs" and line["volume"] == 10  # legacy fields as today
+    assert line["v2"] == {"qty_min": 10.0, "qty_max": 10.0, "qty_unit": "packs", "qty_source": "buyer", "unit_kwh": 64.0}
+
+
+def test_two_models_become_two_lines_and_nothing_is_attributed_to_a_line_the_buyer_did_not_name():
+    lines = di.build_lines(ASK)
+    assert len(lines) == 2
+    assert sorted(line["wants"] for line in lines) == ["Hyundai Kona", "Nissan Leaf"]
+    for line in lines:
+        assert line["spec"]["models"] in (["Kona"], ["Leaf"]) and line["spec"]["formats"] == ["Packs"]
+        assert line["volume"] is None and "v2" not in line or "qty_min" not in line.get("v2", {})
+    assert lines[0]["quantity"] == "10 packs" and lines[1]["quantity"] is None
+    assert lines[0]["source_id"] == "email:m1" and lines[1]["source_id"] is None
+
+
+def test_any_of_these_stays_one_line():
+    assert di.product_lines({**ASK, "wants": "Any of Hyundai Kona or Nissan Leaf packs"}) == [{}]
+
+
+def test_stock_lines_are_lines_with_the_buyers_quantity_and_price():
+    row = {**ASK, "wants": "Stock", "spec": {}, "stock_lines": [
+        {"label": "Nissan Leaf 40 kWh pack", "quantity": 3, "targetPriceEur": 900},
+        {"label": "LG E78 module", "quantity": 20}, {"label": "Mystery stock", "quantity": 2}]}
+    a, b, c = di.build_lines(row)
+    assert a["v2"]["qty_min"] == 3 and a["v2"]["qty_unit"] == "packs" and (a["max_price"], a["price_unit"]) == (900.0, "pack")
+    assert b["v2"]["qty_unit"] == "modules" and b["max_price"] is None
+    assert "v2" not in c or "qty_min" not in c["v2"]  # no unit named, so no number is stored
+
+
+def test_quantity_the_buyer_did_not_state_stays_empty():
+    several = {**ASK, "wants": "Hyundai Kona packs", "volume": None, "volume_unit": None, "quantity": "several packs"}
+    assert "qty_min" not in (di.build_lines(several)[0].get("v2") or {})
+    floor = {**several, "quantity": "50 packs, our floor"}
+    assert di.build_lines(floor)[0]["v2"]["qty_source"] == "us"
+
+
+def test_header_carries_basis_evidence_channel_detail_and_rules():
+    row = {**ASK, "max_price": 20, "price_currency": "EUR", "price_unit": "kWh", "timing": "Within 3 months",
+           "needed_by": None, "context": {"owner": "Sean"}}
+    h = di.build_header(row, di.build_lines(row))
+    assert h["basis"] == "stated" and h["owner"] == "Sean" and h["source_key"] == "email:email:m1"
+    assert h["total_quantity"] == "10 packs" and h["price_rule"] == "max EUR 20 per kWh"
+    assert h["evidence_url"] == "https://mail/m1" and h["evidence_quote"] == "we need Kona and Leaf packs"
+    assert h["channel_detail"] == "Gmail (buyer@intake.test)" and h["conditions"] == "When: Within 3 months"
+    assert "owner" not in di.build_header({**ASK, "context": {"owner": "Bob"}}, [])  # the database defaults it
+
+
+def test_researched_and_estimated_asks_are_not_stated():
+    assert di.build_header({**ASK, "source_kind": "research"}, [])["basis"] == "researched"
+    inferred = di.build_header({**ASK, "basis": "estimated", "source_quote": None}, [])
+    assert inferred["basis"] == "inferred" and inferred["evidence_quote"].startswith("Estimated from:")
+    assert "price_rule" not in di.build_header({**ASK, "basis": "estimated", "max_price": 5, "price_currency": "EUR",
+                                                "price_unit": "kWh"}, [])
+
+
+def test_regular_buying_is_only_a_flag_for_review():
+    for row, found in (({**ASK, "regularly": "yes, every month"}, "form answer"), ({**ASK, "regular": True}, "form answer"),
+                       ({**ASK, "timing": "ongoing, about 20 a month"}, "timing")):
+        line = di.build_lines(row)[0]
+        assert line["context"]["repeat_candidate"]["found_in"] == found
+        assert not line.get("repeat") and "repeat" not in line["context"]
+    assert "context" not in di.build_lines({**ASK, "wants": "Hyundai Kona packs"})[0]
+
+
+# Database -----------------------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def cur():
+    import psycopg2
+    import psycopg2.extras
+    conn = psycopg2.connect(DB)
+    cursor = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+    cursor.execute("alter table crm_demand_requests add column if not exists basis text, "
+                   "add column if not exists evidence_checked_on date")
+    yield cursor
+    conn.rollback()
+    conn.close()
+
+
+def company(cur):
+    cid = f"in_co_{uuid.uuid4().hex[:8]}"
+    cur.execute("insert into crm_companies (id, name) values (%s, 'Intake test buyer')", (cid,))
+    return cid
+
+
+def make(cur, row=None, **extra):
+    row = {**ASK, "source_id": f"email:{uuid.uuid4().hex[:8]}", "company_id": company(cur), **(row or {}), **extra}
+    return row, di.create_request(cur, row, ids=bf.load_catalogue(cur, {}))
+
+
+def lines_of(cur, request_id):
+    cur.execute("select * from crm_bulk_listings where request_id = %s order by line_no", (request_id,))
+    return cur.fetchall()
+
+
+@needs_db
+def test_one_request_with_a_line_per_product_refs_and_numbers(cur):
+    row, result = make(cur)
+    assert result["created"] and [line["line_no"] for line in result["lines"]] == [1, 2]
+    refs = [result["request_ref"]] + [line["ref"] for line in result["lines"][1:]]
+    assert len(set(refs)) == 2 and result["lines"][0]["ref"] == result["request_ref"]  # request and line 1: one ask
+    cur.execute("select count(*) as n from crm_demand_requests where company_id = %s", (row["company_id"],))
+    assert cur.fetchone()["n"] == 1  # the 143 trigger did not add a one-line request per line
+    first, second = lines_of(cur, result["request_id"])
+    assert first["status"] == "qualifying" and first["demand_status"] == "open" and first["spec"]["intent"] == "request"
+    assert (first["quantity"], second["quantity"]) == ("10 packs", None)
+    assert first["observed_on"].isoformat() == "2026-12-10" and first["last_confirmed_on"].isoformat() == "2026-12-10"
+    cur.execute("select * from crm_demand_requests where id = %s", (result["request_id"],))
+    req = cur.fetchone()
+    assert (req["owner"], req["channel"], req["basis"], req["total_quantity"], req["asked_on"].isoformat()) == (
+        "Alex", "email", "stated", "10 packs", "2026-12-10")
+    assert req["evidence_url"] == "https://mail/m1" and req["channel_detail"] == "Gmail (buyer@intake.test)"
+    assert [r["line_no"] for r in lines_of(cur, result["request_id"])] == [1, 2]
+
+
+@needs_db
+def test_a_single_line_ask_has_one_line_with_the_buyers_quantity_and_catalogue_product(cur):
+    row, result = make(cur, wants="Hyundai Kona 64 kWh packs")
+    [line] = lines_of(cur, result["request_id"])
+    assert (line["qty_min"], line["qty_max"], line["qty_unit"], line["qty_source"]) == (10, 10, "packs", "buyer")
+    assert line["catalogue_id"] == "pack:hyundai-kona-64kwh" or line["catalogue_id"].startswith("pack:hyundai-kona")
+    assert line["unit_kwh"] == 64 and line["repeat"] is False
+
+
+@needs_db
+def test_the_same_source_imported_again_adds_nothing(cur):
+    row, first = make(cur)
+    again = di.create_request(cur, row, ids=bf.load_catalogue(cur, {}))
+    assert again["created"] is False and again["request_id"] == first["request_id"] and again["lines"] == first["lines"]
+    cur.execute("select count(*) as n from crm_bulk_listings where request_id = %s", (first["request_id"],))
+    assert cur.fetchone()["n"] == 2
+
+
+@needs_db
+def test_the_importer_inserts_once_and_a_second_run_changes_nothing(cur):
+    row = {**ASK, "source_id": f"sourcing_request:{uuid.uuid4().hex[:6]}", "company_id": company(cur), "kind": "request",
+           "source_label": "Sourcing request", "regularly": "yes, monthly"}
+    assert survey.insert(cur, dict(row)) is True
+    assert survey.insert(cur, dict(row)) is False
+    cur.execute("""select l.line_no, l.context, r.channel from crm_bulk_listings l join crm_demand_requests r on r.id = l.request_id
+                   where l.company_id = %s order by l.line_no""", (row["company_id"],))
+    found = cur.fetchall()
+    assert [f["line_no"] for f in found] == [1, 2] and found[0]["channel"] == "website_form"
+    assert found[0]["context"]["repeat_candidate"]["quote"] == "yes, monthly"
+    cur.execute("select count(*) as n from crm_bulk_listings where company_id = %s and repeat", (row["company_id"],))
+    assert cur.fetchone()["n"] == 0
+
+
+@needs_db
+def test_a_product_the_buyer_already_has_open_is_not_added_twice(cur):
+    cid = company(cur)
+    survey.insert(cur, {**ASK, "wants": "Hyundai Kona packs", "company_id": cid, "source_id": "email:a", "product_family": "hyundai kona"})
+    assert survey.insert(cur, {**ASK, "company_id": cid, "source_id": "email:b"}) is True
+    cur.execute("select count(*) as n from crm_bulk_listings where company_id = %s and kind = 'demand'", (cid,))
+    assert cur.fetchone()["n"] == 2  # Kona was there; the Leaf line came in under the new request
+
+
+@needs_db
+def test_channel_must_come_from_the_fixed_list(cur):
+    import psycopg2
+    cur.execute("savepoint s")
+    with pytest.raises(psycopg2.errors.CheckViolation):
+        make(cur, source_id="email:bad", channel="carrier_pigeon")
+    cur.execute("rollback to savepoint s")
+
+
+@needs_db
+def test_researched_and_inferred_need_their_evidence_and_their_lines_are_archived(cur):
+    import psycopg2
+    cur.execute("savepoint s")
+    with pytest.raises(psycopg2.errors.RaiseException, match="evidence_url"):
+        make(cur, source_kind="research", source_url=None, source_id="research:1")
+    cur.execute("rollback to savepoint s")
+    _row, result = make(cur, source_kind="research", source_url="https://news/x", source_id="research:2")
+    [first, _] = lines_of(cur, result["request_id"])
+    assert (first["demand_status"], first["demand_status_reason"]) == ("archived", "research")
+    cur.execute("select basis from crm_demand_requests where id = %s", (result["request_id"],))
+    assert cur.fetchone()["basis"] == "researched"
+
+
+@needs_db
+def test_a_later_card_from_the_same_email_adds_the_next_line(cur):
+    row, result = make(cur, wants="Hyundai Kona packs")
+    added = cur.execute("select demand_request_add_line(%s, %s::jsonb) as line",
+                        (result["request_id"], json.dumps({"buyer": "Intake Buyer", "wants": "Zoe packs", "kind": "request"})))
+    cur.execute("select line_no from crm_bulk_listings where request_id = %s order by line_no", (result["request_id"],))
+    assert [r["line_no"] for r in cur.fetchall()] == [1, 2]
+
+
+@needs_db
+def test_a_catalogue_product_that_does_not_exist_is_dropped_not_an_error(cur):
+    cur.execute("select demand_request_create(%s::jsonb, %s::jsonb) as r", (json.dumps({}), json.dumps(
+        [{"buyer": "B", "wants": "x", "v2": {"catalogue_id": "pack:nope"}}])))
+    request = cur.fetchone()["r"]
+    [line] = lines_of(cur, request["request_id"])
+    assert line["catalogue_id"] is None

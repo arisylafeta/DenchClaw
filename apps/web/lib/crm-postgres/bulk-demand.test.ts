@@ -43,6 +43,15 @@ describe.skipIf(!TEST_URL)("buyer demand", () => {
     expect(rows.filter((row) => row.status === "qualifying")).toHaveLength(8);
   });
 
+  it("adds a demand by hand as a manual request with one line", async () => {
+    const row = await demand.addDemand({ buyer: "Manual Request Buyer", wants: "Kona packs", kind: "request", volume: 4, volume_unit: "packs",
+      needed_by: "2027-03-01" }, user.id, { source_label: "Added by hand" });
+    const [found] = await pg.queryPg<{ channel: string; basis: string; line_no: number; qty_min: string; owner: string; evidence_quote: string }>(
+      `select r.channel, r.basis, l.line_no, l.qty_min, r.owner, r.evidence_quote from crm_bulk_listings l
+       join crm_demand_requests r on r.id = l.request_id where l.id = $1`, [row.id]);
+    expect(found).toEqual({ channel: "manual", basis: "stated", line_no: 1, qty_min: "4", owner: "Alex", evidence_quote: "Kona packs" });
+  });
+
   it("round trips context and preserves it on legacy edits without changing demand facts", async () => {
     const context = { container_design_finalized: null, pilot_quantity_conflict: true,
       pilot_quantities_observed: [{ packs: 12, date: "2026-08-01", source: "Synthetic email" },

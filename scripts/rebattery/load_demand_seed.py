@@ -11,10 +11,11 @@ already has an open demand row with the same wants is skipped, so a re-run adds 
 import argparse
 import json
 import sys
-import uuid
 
 import psycopg2
 import psycopg2.extras
+
+import demand_intake
 
 
 def main():
@@ -42,11 +43,12 @@ def main():
             company_id = (company and company["id"]) or (person and person["company_id"])
             print(f"add: {buyer} | {row['wants'][:70]} | person {'yes' if person else 'no'} | company {'yes' if company_id else 'no'}")
             if args.apply:
-                cur.execute(
-                    """insert into crm_bulk_demand (id, buyer, company_id, person_id, contact, email, wants, quantity, location,
-                         source_label, confirmed_on) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-                    (f"btd_{uuid.uuid4()}", buyer, company_id, person and person["id"], row.get("contact"), email, row["wants"],
-                     row.get("quantity"), row.get("where"), row.get("source"), row.get("confirmed")))
+                # a reviewed list is the buyer's own words, loaded by hand: one request per row
+                demand_intake.create_request(cur, {
+                    "buyer": buyer, "company_id": company_id, "person_id": person and person["id"],
+                    "contact": row.get("contact"), "email": email, "wants": row["wants"], "quantity": row.get("quantity"),
+                    "location": row.get("where"), "source_label": row.get("source"), "confirmed_on": row.get("confirmed"),
+                    "kind": "standing", "basis": "stated", "status": "open", "channel": "import", "spec": {}})
             added += 1
         if not args.apply:
             conn.rollback()

@@ -26,6 +26,8 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))  # sibling modules, from any working directory
+import demand_intake  # noqa: E402
 _spec = importlib.util.spec_from_file_location("demand_survey_import", HERE / "demand_survey_import.py")
 survey = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(survey)
@@ -380,6 +382,9 @@ def map_sourcing_request(request):
 
     return {
         "interest_model": search_model(filters),
+        # the form's "regularly?" answer, if it asked one: it only flags Repeat for review (demand_intake)
+        **{key: request[key] for key in demand_intake.FORM_ANSWER_KEYS if request.get(key)},
+        **({"stock_lines": request["stock_lines"]} if buy_request and request.get("stock_lines") else {}),
         "kind": "request", "basis": None, "status": "qualifying", "email": email, "contact": None,
         "wants": (request.get("wants") or "Battery").strip(),
         "quantity": request_quantity(request), "timing": timing or None,
@@ -501,8 +506,18 @@ def mark_one_off(cur, source_id):
              next_action = coalesce(next_action, 'Reply with matches'), next_due = coalesce(next_due, current_date),
              context = coalesce(context, '{}'::jsonb) || jsonb_build_object('owner', coalesce(context->>'owner', 'Alex')),
              updated_at = now()
-           where kind = 'demand' and source_id = %s and lane is distinct from 'one_off'""",
-        (source_id,))
+           where kind = 'demand' and lane is distinct from 'one_off'
+             and (source_id = %s or request_id = (select request_id from crm_bulk_listings
+                                                  where kind = 'demand' and source_id = %s limit 1))""",
+        (source_id, source_id))
+    owner_on_request(cur, source_id, "Alex")
+
+
+def owner_on_request(cur, source_id, owner):
+    """The owner also sits on the request header (the plan keeps it there; context.owner stays for older readers)."""
+    cur.execute("""update crm_demand_requests set owner = %s, updated_at = now()
+                   where id = (select request_id from crm_bulk_listings where kind = 'demand' and source_id = %s limit 1)""",
+                (owner, source_id))
 
 
 def next_working_day(today):
@@ -550,6 +565,7 @@ def flag_for_review(cur, row, request, reasons, measured, today):
          f"Review: confirm {party} is a genuine bulk buyer and the size"
          + (f" (about {measured['total_kwh']:,} kWh)" if measured.get("total_kwh") else "") + ", then qualify or close",
          next_working_day(today), today, listing_id))
+    owner_on_request(cur, row["source_id"], owner)
     cur.execute(
         """insert into crm_bulk_listing_activity (bulk_listing_id, kind, title, body, data)
            values (%s, 'research', %s, %s, %s::jsonb)""",

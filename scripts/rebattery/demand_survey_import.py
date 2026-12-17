@@ -26,6 +26,7 @@ import uuid
 from pathlib import Path
 from bulk_registry import BUY_BOX  # read from the database, loaded on first use
 from demand_lifecycle import merge_profile, family_key, existing_demand, reputation_for, upsert_saved_search_interest
+import demand_intake as intake
 
 REPO = Path(__file__).resolve().parents[2]
 FORMBRICKS_CONTAINER = "formbricks-postgres-1"
@@ -414,11 +415,6 @@ def link(cur, row):
     return row
 
 
-COLUMNS = ["status", "product_family", "reputation", "kind", "basis", "buyer", "company_id", "person_id", "contact", "email", "wants", "quantity", "location", "note",
-           "needed_by", "volume", "volume_unit", "max_price", "price_currency", "price_unit", "spec", "observed_on",
-           "confirmed_on", "source_kind", "source_id", "source_label", "source_url", "source_quote"]
-
-
 def timing_value(row):
     """The buyer's timing: a window or a date, at the top level or inside the spec a reviewed row carries.
 
@@ -455,13 +451,19 @@ def insert(cur, row):
     cur.execute("select id from crm_bulk_demand where source_kind = %s and source_id = %s",
                 (row.get("source_kind"), row.get("source_id")))
     same_source = cur.fetchone()
-    if not same_source and existing_demand(cur, row, row["product_family"]):
+    # One request with a line per product the ask names (a single-product ask is one line). A product the buyer
+    # already has open is not added again.
+    lines = intake.build_lines(row, intake.catalogue_ids(cur))
+    fresh = lines if same_source else [line for line in lines if not existing_demand(cur, row, line["product_family"])]
+    if not fresh:
         return False
     # A buyer's own answer confirms the buy-box on that date; our estimate confirms nothing.
     observed = row.get("observed_on") or dt.date.today().isoformat()
     confirmed = None if row.get("basis") == "estimated" else observed
-    row = {**row, "observed_on": observed, "confirmed_on": confirmed, "spec": json.dumps(row.get("spec") or {})}
-    values = [row.get(c) for c in COLUMNS]
+    row = {**row, "observed_on": observed, "confirmed_on": confirmed}
+    for line in fresh:
+        line.update(observed_on=observed, confirmed_on=confirmed)
+    fresh[0]["source_id"] = row.get("source_id")
     if same_source:
         # Only an unfinished survey answer that nobody has touched since is replaced by the finished one.
         cur.execute(
@@ -470,14 +472,11 @@ def insert(cur, row):
                where id = %s and status in ('open', 'qualifying') and note like 'Unfinished survey.%%'
                  and %s is distinct from note and (basis = 'stated' or kind = 'request') and updated_at = created_at
                returning id""",
-            [row["wants"], row["spec"], row.get("note"), row.get("quantity"), row.get("location"), row["observed_on"],
-             row["confirmed_on"], row.get("kind"), row.get("basis"), row.get("needed_by"), same_source["id"], row.get("note")])
+            [row["wants"], json.dumps(row.get("spec") or {}), row.get("note"), row.get("quantity"), row.get("location"),
+             row["observed_on"], row["confirmed_on"], row.get("kind"), row.get("basis"), row.get("needed_by"),
+             same_source["id"], row.get("note")])
         return cur.fetchone() is not None
-    cur.execute(
-        f"""insert into crm_bulk_demand (id, {', '.join(COLUMNS)})
-            values (%s, {', '.join(['%s'] * len(COLUMNS))}) returning id""",
-        [f"btd_{uuid.uuid4()}", *values])
-    return cur.fetchone() is not None
+    return intake.create_request(cur, row, fresh)["created"]
 
 
 def main():

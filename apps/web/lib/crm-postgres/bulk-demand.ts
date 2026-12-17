@@ -7,6 +7,7 @@ import type { Basis, ClosedReason, Demand, DemandInput, SuggestedBuyer } from ".
 import type { Buyer, Proposal } from "../bulk-trade-details";
 import { addBuyer } from "./bulk-trade-details";
 import { addDemandActivity } from "./bulk-demand-activity";
+import { createDemandRequest } from "./demand-request";
 import { companyContextSql } from "./company-context";
 
 // Both qualification gaps and visible inventory use exactly the feed's availability rules. Lots matched by the
@@ -181,13 +182,15 @@ export async function addDemand(input: DemandInput & { buyer: string; wants: str
     status: input.status ?? "open",
     priority: input.priority ?? false,
   };
-  const values = INSERT_KEYS.map((key) => row[key] ?? null);
   const sourceKeys = ["source_kind", "source_id", "source_label", "source_url", "source_quote"] as const;
-  await queryPg(
-    `insert into crm_bulk_demand (id, ${[...INSERT_KEYS, ...sourceKeys, "created_by"].join(", ")})
-     values ($1, ${[...INSERT_KEYS, ...sourceKeys, "created_by"].map((_, i) => `$${i + 2}`).join(", ")})`,
-    [id, ...values, ...sourceKeys.map((key) => source[key] ?? null), userId],
-  );
+  // One request with one line; a person adding it by hand is the channel, and what they typed is their evidence.
+  const line: Record<string, unknown> = { id };
+  for (const key of [...INSERT_KEYS, ...sourceKeys]) {
+    const value = key in row ? row[key] : (source as Record<string, unknown>)[key];
+    line[key] = key === "spec" || key === "context" ? JSON.parse(String(value ?? "{}")) : value ?? null;
+  }
+  await createDemandRequest({ query: async (sql: string, params?: unknown[]) => ({ rows: await queryPg(sql, params) }) } as never, { basis: "stated", channel: "manual", channel_detail: source.source_label ?? "Added by hand",
+    evidence_url: source.source_url ?? null, evidence_quote: source.source_quote ?? input.wants }, [line]);
   return (await getDemand(id))!;
 }
 
