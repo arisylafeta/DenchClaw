@@ -357,6 +357,46 @@ create or replace function demand_eur(amount numeric, currency text) returns num
 $$;
 
 -- Views are read-only shapes; dropped and made again so a re-run can change their columns.
+-- A paid deal's quantity in the line's own unit, or null when it cannot be told: an offer's terms.quantity is counted
+-- in terms.unit (its price unit: kWh, pack, module, cell, system), a line's quantity in qty_unit. kWh and MWh convert;
+-- a count converts to kWh only through the kWh of one unit of that same count (unit_kwh with its unit).
+create or replace function demand_offer_qty(terms jsonb, line_unit text, unit_kwh numeric, kwh_unit text)
+returns numeric language sql immutable as $$
+  with o as (
+    select case when terms->>'quantity' ~ '^[0-9]+(\.[0-9]+)?$' then (terms->>'quantity')::numeric end as q,
+      case lower(coalesce(terms->>'unit', ''))
+        when 'kwh' then 'kWh' when 'mwh' then 'MWh'
+        when 'pack' then 'packs' when 'packs' then 'packs' when 'module' then 'modules' when 'modules' then 'modules'
+        when 'cell' then 'cells' when 'cells' then 'cells' when 'system' then 'systems' when 'systems' then 'systems'
+      end as u)
+  select case
+    when q is null or u is null or line_unit is null then null
+    when u = line_unit then q
+    when u in ('kWh', 'MWh') and line_unit in ('kWh', 'MWh') then
+      q * (case u when 'MWh' then 1000 else 1 end) / (case line_unit when 'MWh' then 1000 else 1 end)
+    when unit_kwh > 0 and u = kwh_unit and line_unit in ('kWh', 'MWh') then
+      q * unit_kwh / (case line_unit when 'MWh' then 1000 else 1 end)
+    when unit_kwh > 0 and line_unit = kwh_unit and u in ('kWh', 'MWh') then
+      q * (case u when 'MWh' then 1000 else 1 end) / unit_kwh
+  end from o
+$$;
+
+-- What has been paid against one demand line: the deals (counterparty offers paid or complete that name the line on
+-- either side) and their quantity in the line's unit, counting only quantities that convert.
+create or replace function demand_line_paid(p_line text, out paid_qty numeric, out deals_paid int)
+language sql stable as $$
+  select sum(demand_offer_qty(o.terms, l.qty_unit,
+           coalesce(c.kwh, l.unit_kwh),
+           case when c.kwh is not null then c.format || 's'
+                when l.qty_unit in ('packs', 'modules', 'cells', 'systems') then l.qty_unit end)),
+         count(o.id)::int
+  from crm_bulk_listings l
+  left join crm_product_catalogue c on c.id = l.catalogue_id
+  join crm_bulk_offers o on o.role = 'counterparty' and o.stage in ('paid', 'complete')
+    and l.id in (o.bulk_listing_id, o.counterpart_id)
+  where l.id = p_line
+$$;
+
 drop view if exists demand_v;
 create view demand_v as
 with lines as (
@@ -397,13 +437,6 @@ with lines as (
       when 'system' then case when qty_unit = 'systems' then buyer_qty end
     end, spec->>'price_currency') as est_value_eur
   from sized
-), fills as (
-  select coalesce(o.counterpart_id, o.bulk_listing_id) as line_id,
-    sum(case when o.terms->>'quantity' ~ '^[0-9]+(\.[0-9]+)?$' then (o.terms->>'quantity')::numeric end) as filled_qty,
-    count(*) as deals_paid
-  from crm_bulk_offers o
-  where o.role = 'counterparty' and o.stage in ('paid', 'complete')
-  group by 1
 ), offered as (
   select m.demand_id as line_id, max(m.last_seen)::date as last_offered_on
   from crm_demand_matches m where m.status in ('offered', 'declined', 'bought') group by 1
@@ -423,6 +456,8 @@ select v.id, v.ref, v.request_id, v.request_ref, v.line_no, v.follows_request_id
   v.substitutes, v.spec->>'volume' as volume_per_month, v.spec->>'volume_unit' as volume_unit,
   v.observed_on as asked_on, v.last_confirmed_on, o.last_offered_on,
   v.repeat, v.repeat_quote, v.repeat_confirmed_on,
+  -- standing demand: Repeat, or a standing ask not yet reviewed for Repeat. Never closed by a deal or by age.
+  (v.repeat or coalesce(v.spec->>'intent', '') = 'standing') as standing,
   v.demand_status, v.demand_status_reason, v.filled_short, v.duplicate_of,
   v.unit_kwh, v.est_kwh, round(v.est_value_eur, 0) as est_value_eur,
   case when v.est_kwh >= 400 or v.est_value_eur >= 20000 then 'bulk'
@@ -431,14 +466,14 @@ select v.id, v.ref, v.request_id, v.request_ref, v.line_no, v.follows_request_id
        -- one pack: no pack holds 400 kWh
        when v.qty_unit = 'packs' and v.buyer_qty <= 1 and v.price_ceiling is null then 'small'
        else 'unknown' end as size,
-  f.filled_qty, coalesce(f.deals_paid, 0) as deals_paid,
-  case when v.buyer_qty is not null and f.filled_qty is not null then greatest(v.buyer_qty - f.filled_qty, 0) end as remaining_qty,
+  f.paid_qty as filled_qty, coalesce(f.deals_paid, 0) as deals_paid,
+  case when v.buyer_qty is not null and f.paid_qty is not null then greatest(v.buyer_qty - f.paid_qty, 0) end as remaining_qty,
   bulk_listing_stage(v.id) as progress,
   v.status as legacy_status, v.closed_reason as legacy_closed_reason, v.lane as legacy_lane,
   v.created_at, v.updated_at
 from valued v
 left join crm_companies co on co.id = v.company_id
-left join fills f on f.line_id = v.id
+left join lateral demand_line_paid(v.id) f on true
 left join offered o on o.line_id = v.id;
 
 drop view if exists company_summary_v;

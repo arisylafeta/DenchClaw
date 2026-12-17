@@ -272,3 +272,21 @@ def test_a_rerun_keeps_a_status_a_person_set(cur):
     report = {}
     bf.backfill_lines(cur, bf.load_catalogue(cur, report), report)
     assert one(cur, "select demand_status, demand_status_reason from crm_bulk_listings where id = %s", (lid,)) == ("not_filled", "price_gap")
+
+
+@needs_db
+@pytest.mark.parametrize("terms, line_unit, unit_kwh, kwh_unit, expected", [
+    ({"quantity": "5", "unit": "pack"}, "packs", None, None, 5),
+    ({"quantity": "300", "unit": "kWh"}, "packs", None, None, None),       # kWh paid, packs asked, no pack size: unknown
+    ({"quantity": "300", "unit": "kWh"}, "packs", 60, "packs", 5),
+    ({"quantity": "10", "unit": "packs"}, "kWh", 50, "packs", 500),
+    ({"quantity": "10", "unit": "module"}, "kWh", 50, "packs", None),     # modules are not the packs the kWh is for
+    ({"quantity": "2", "unit": "MWh"}, "kWh", None, None, 2000),
+    ({"quantity": "10", "unit": "pack"}, "modules", None, None, None),
+    ({"quantity": "5", "unit": "batch"}, "packs", None, None, None),
+    ({"unit": "pack"}, "packs", None, None, None),
+])
+def test_a_paid_quantity_counts_only_in_the_lines_unit(cur, terms, line_unit, unit_kwh, kwh_unit, expected):
+    cur.execute("select demand_offer_qty(%s::jsonb, %s, %s, %s)", (json.dumps(terms), line_unit, unit_kwh, kwh_unit))
+    got = cur.fetchone()[0]
+    assert (float(got) if got is not None else None) == expected
