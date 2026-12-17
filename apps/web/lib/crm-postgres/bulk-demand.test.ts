@@ -240,13 +240,13 @@ describe.skipIf(!TEST_URL)("buyer demand", () => {
       max_price: 30, spec: { chemistries: ["LFP"], formats: ["Cells"], cell_makers: ["CATL"] }, source_kind: "email", trades: [] });
 
     const estimate = await demand.addDemand({ buyer: "Gridturn", wants: "Second-life EV modules for cabinets", basis: "estimated" }, user.id,
-      { source_kind: "research", source_id: "gridturn-2026-09" });
+      { source_kind: "research", source_id: "gridturn-2026-09", source_url: "https://gridturn.example/about" });
     // Our own estimate is not a confirmation from the buyer.
     expect(estimate).toMatchObject({ kind: "standing", basis: "estimated", confirmed_on: null });
     expect(estimate.observed_on).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     // One row per source, however often it is imported.
     await expect(demand.addDemand({ buyer: "Gridturn", wants: "Again", basis: "estimated" }, user.id,
-      { source_kind: "research", source_id: "gridturn-2026-09" })).rejects.toThrow();
+      { source_kind: "research", source_id: "gridturn-2026-09", source_url: "https://gridturn.example/about" })).rejects.toThrow();
 
     expect(await demand.setBasis(estimate.id, "agreed")).toMatchObject({ basis: "agreed" });
     expect((await demand.getDemand(estimate.id))?.confirmed_on).toMatch(/^\d{4}-\d{2}-\d{2}$/);
