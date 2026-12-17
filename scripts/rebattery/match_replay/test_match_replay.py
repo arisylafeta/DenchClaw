@@ -193,6 +193,46 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(rules.size_gap(self.listing(kwh=20), legacy), 0.0)
         self.assertEqual(rules.rule_out(self.listing(kwh=20), legacy)[0], "kwh")
 
+    def test_the_buyer_keys_and_freshness_change_the_a1_order(self) -> None:
+        # Same product tier, so compareFit's next keys decide: freshness, then key account, D tier, fills.
+        lot = self.listing(kwh=80)
+        plain = self.buyer(id="a_plain", name="plain")
+        keyed = self.buyer(id="b_key", name="key", standing={"key_account": True})
+        fills = self.buyer(id="c_fills", name="fills", standing={"fills": 3})
+        d1 = self.buyer(id="d_d1", name="d1", standing={"d_tier": "D1"})
+        fresh = self.buyer(id="e_fresh", name="fresh", freshness=6)
+        order = lambda buyers: [r["company_id"] for r in rules.rank_a1(lot, buyers, "2026-03-01")]
+        self.assertEqual(order([plain, fills, d1, keyed, fresh]), ["e_fresh", "b_key", "d_d1", "c_fills", "a_plain"])
+        self.assertEqual(order([fresh, keyed, d1, fills, plain]), order([plain, fills, d1, keyed, fresh]))
+
+    def test_the_python_fit_key_orders_rows_like_the_typescript_compare_fit(self) -> None:
+        # The twin must not drift from ranking.ts compareFit: sort the same random rows both ways.
+        import json
+        import random
+        import shutil
+        import subprocess
+        esbuild = run_replay.TS_ESBUILD
+        if not esbuild.exists() or not shutil.which("node"):
+            self.skipTest("needs esbuild and node")
+        rnd = random.Random(7)
+        rows = [{
+            "company_id": f"row{i:03d}", "product_tier": rnd.randint(0, 4), "chem_differs": rnd.random() < 0.2,
+            "freshness": rnd.randint(0, 6), "key_account": rnd.random() < 0.3,
+            "d_tier": rnd.choice([None, "D1", "D2", "D3", "D4"]), "fills": rnd.randint(0, 2),
+            "line_recency": rnd.choice([0, 20260101, 20260201]), "price_fit": rnd.randint(0, 2),
+            "price_basis": rnd.randint(0, 3), "price_margin": rnd.choice([0, 1.5, 3]), "size_gap": rnd.choice([0, 0.25, 0.5]),
+            "stage": None, "last_touch": "",
+        } for i in range(80)]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            (tmp_path / "rows.json").write_text(json.dumps([{**r, "id": r["company_id"]} for r in rows]))
+            script = Path(run_replay.__file__).with_name("compare_fit_parity.ts")
+            subprocess.run([str(esbuild), str(script), "--bundle", "--format=esm", "--platform=node",
+                            f"--outfile={tmp_path / 'p.mjs'}", "--log-level=error"], check=True, capture_output=True)
+            ts = json.loads(subprocess.run(["node", str(tmp_path / "p.mjs"), str(tmp_path / "rows.json")],
+                                           check=True, capture_output=True, text=True).stdout)
+        self.assertEqual([r["company_id"] for r in sorted(rows, key=rules._fit_key)], ts)
+
     def test_chemistry_conflict_rules_out(self) -> None:
         buyer = self.buyer(profile={"chemistries": ["LFP"], "formats": ["Packs"]})
         self.assertIsNotNone(rules.rule_out(self.listing(), buyer))

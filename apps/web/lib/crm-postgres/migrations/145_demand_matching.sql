@@ -25,8 +25,11 @@
 --
 -- A line under a researched or inferred request header is dropped, never written as a want. The request's basis column
 -- (143) decides it, through demand_basis_is_stated() below, which the matches read too. The backfill (143 and its
--- script) already makes a legacy spec.basis "estimated" a researched request, so this sync repeats no such rule: apply
--- 143, run the backfill, then 144 and 145. Before the backfill an estimated line still reads as stated.
+-- script) already makes a legacy spec.basis "estimated" a researched request (143's trigger does the same for a new
+-- line), so this sync repeats no such rule: apply 143, run the backfill, then 144 and 145.
+-- A standing or Said line is one row per buyer and product, so two lines naming the same product share it and it keeps the
+-- first writer's demand_id. When that writer closes, buyer_interest_hand_over() gives the row to another live line that
+-- merged into it instead of deleting it.
 -- Standing, the buyer's last confirmation and dates come from demand_is_standing, demand_last_confirmed and demand_date (143).
 -- A sync failure still goes to buyer_interest_sync_errors through the trigger and never breaks the parent write.
 -- Existing lines are not touched until their request is synced again: run scripts/rebattery/backfill_buyer_interest.py
@@ -49,6 +52,53 @@ create index if not exists buyer_interest_closed_expiry_idx on buyer_interest (e
 create or replace function demand_basis_is_stated(basis text) returns boolean language sql immutable as $$
   select coalesce(basis, 'stated') = 'stated'
 $$;
+
+-- The buyer's last word on a line: its first date, the spec's confirmation, the line's last confirmation and a repeat
+-- confirmation. The wants sync (last_seen) and the supply matches (standing freshness) both read this one function, so
+-- the 3 month rule is judged on one date. demand_v.last_confirmed_on is only the stored column (143 sets it once, on
+-- insert), so it is not read for this.
+create or replace function demand_last_word(l crm_bulk_listings) returns date language sql stable as $$
+  select greatest(coalesce(l.observed_on, l.created_at::date, current_date),
+    demand_last_confirmed(l.observed_on, l.spec, l.context), l.last_confirmed_on, l.repeat_confirmed_on)
+$$;
+
+-- A standing or Said row shared by several lines belongs to the first writer. Before that writer's lines are deleted,
+-- give each mastered row that another live line still backs to that line. "Backs": the other line merged into the row
+-- (its ref is in source_refs), is the buyer's own words (stated), and is still open and standing (a standing row), or
+-- closed as an offer reply or not a fit (a Said row). Rows named in p_keep_kinds / p_keep_keys stay with the writer.
+create or replace function buyer_interest_hand_over(p_demand_id text, p_keep_kinds text[], p_keep_keys text[]) returns void
+language plpgsql as $$
+declare
+  moving record;
+  heir text;
+begin
+  for moving in
+    select b.id, b.company_id, b.kind, b.source_refs from buyer_interest b
+     where b.demand_id = p_demand_id and b.ownership = 'mastered' and b.kind in ('standing', 'interest')
+       and not exists (select 1 from unnest(p_keep_kinds, p_keep_keys) w(k, pk) where w.k = b.kind and w.pk = b.product_key)
+  loop
+    select l.id into heir
+      from crm_bulk_listings l
+      left join crm_demand_requests r on r.id = l.request_id
+      cross join lateral demand_status_from_legacy(l.status, l.closed_reason) legacy
+     where l.kind = 'demand' and l.id <> p_demand_id and l.company_id = moving.company_id
+       and ('crm:' || l.id) = any(moving.source_refs)
+       and demand_basis_is_stated(r.basis)
+       and case moving.kind
+         when 'standing' then coalesce(l.demand_status, legacy.status) = 'open' and demand_is_standing(l.repeat, l.spec)
+         else l.closed_reason = 'offer_reply'
+           or (coalesce(l.demand_status, legacy.status) = 'not_filled'
+               and coalesce(l.demand_status_reason, legacy.reason) = 'not_a_fit')
+       end
+     order by l.id limit 1;
+    if heir is not null then
+      update buyer_interest set demand_id = heir,
+        source_refs = array_remove(array_remove(source_refs, 'crm:' || p_demand_id),
+          (select source_id from crm_bulk_listings where id = p_demand_id))
+       where id = moving.id;
+    end if;
+  end loop;
+end $$;
 
 -- How long a closed request is remembered as "asked before".
 create or replace function buyer_interest_asked_before_until(p_closed_on date) returns date
@@ -104,20 +154,21 @@ begin
   select * into row_ from crm_bulk_listings where id = p_id and kind = 'demand' for key share;
   if row_.id is null then
     -- Deleted, or no longer a demand row: its lines no longer describe a buyer's wish.
+    perform buyer_interest_hand_over(p_id, '{}', '{}');
     delete from buyer_interest where demand_id = p_id;
     return;
   end if;
 
   -- A buyer we cannot name a company for cannot hold a line; the api resolves the company on write.
   if row_.company_id is null then
+    perform buyer_interest_hand_over(row_.id, '{}', '{}');
     delete from buyer_interest where demand_id = row_.id;
     return;
   end if;
 
   first_d := coalesce(row_.observed_on, row_.created_at::date, current_date);
   -- The buyer's own dates only: the spec's confirmation, the line's last confirmation and a repeat confirmation.
-  last_d := greatest(first_d, demand_last_confirmed(row_.observed_on, row_.spec, row_.context),
-    row_.last_confirmed_on, row_.repeat_confirmed_on);
+  last_d := demand_last_word(row_);
 
   qty := buyer_interest_number(row_.spec->'volume');
   unit := nullif(btrim(coalesce(row_.spec->>'volume_unit', '')), '');
@@ -157,6 +208,7 @@ begin
     class_ := 'said';
   else
     -- Never demand (duplicate, moved to profile, research, supply, recycling, other): drop the lines.
+    perform buyer_interest_hand_over(row_.id, '{}', '{}');
     delete from buyer_interest where demand_id = row_.id;
     return;
   end if;
@@ -215,6 +267,7 @@ begin
    where buyer_interest_states_product(fact);
   delete from buyer_interest_sync_errors where operation = 'no_product_facts' and source_id = row_.id;
   if cardinality(product_sets) = 0 then
+    perform buyer_interest_hand_over(row_.id, '{}', '{}');
     delete from buyer_interest where demand_id = row_.id;
     insert into buyer_interest_sync_errors (source_table, source_id, operation, message)
     values ('crm_bulk_listings', row_.id, 'no_product_facts',
@@ -243,7 +296,8 @@ begin
   end loop;
 
   -- Anything else on this source is stale: an old chemistry, a dropped make, or an outcome the row has since
-  -- superseded.
+  -- superseded. A shared standing or Said row that another live line backs goes to that line first.
+  perform buyer_interest_hand_over(row_.id, write_kinds, write_keys);
   delete from buyer_interest b
   where b.demand_id = row_.id
     and not exists (select 1 from unnest(write_kinds, write_keys) w(k, pk) where w.k = b.kind and w.pk = b.product_key);

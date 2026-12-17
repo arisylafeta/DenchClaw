@@ -2,7 +2,7 @@
 // row, so the Suitable supply tab can answer "do we have it, at a price that leaves a deal?" at a glance.
 // Pure and deterministic: no model calls. The inbox check's AI matches for trades and supply feed in as evidence.
 import type { Demand } from "./bulk-demand";
-import { EXACTNESS, priceGapLabel } from "./match/ranking";
+import { EXACTNESS, namesNoProduct, priceGapLabel } from "./match/ranking";
 
 export type SourceKind = "marketplace" | "trade" | "supply";
 export type Format = "Packs" | "Modules" | "Cells" | "Systems";
@@ -697,8 +697,12 @@ export function exactnessOf(req: Requirement, match: Match): number {
 
 /** An ask that names no make, model, part code or chemistry reaches marketplace alerts only, never a person's list. */
 export function isGenericAsk(req: Requirement): boolean {
-  return !req.products.length && !req.makeWords.length && !req.cellTokens.length && !req.cellMakers.length
-    && !req.cellModels.length && !req.partCodes.length && !req.chemistries.length;
+  return namesNoProduct({
+    make: !!(req.makeWords.length || req.cellMakers.length),
+    model: !!(req.products.length || req.cellTokens.length || req.cellModels.length),
+    part: !!req.partCodes.length,
+    chemistry: !!req.chemistries.length,
+  });
 }
 
 const groupLabel = (m: Match) => {

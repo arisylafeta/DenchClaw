@@ -1078,15 +1078,17 @@ const declinedCheck = (line: BuyerLine, asOf: string) => {
 
 const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-/**
- * The A1 ranking: rule out, then order by product tier, price fit, price basis, margin, stage and last contact.
- * Identical to `rank_a1` in scripts/rebattery/match_replay/rules.py, which the replay gate checks.
- */
 /** The buyer keys a ranked row carries (ranking.ts). */
 const standingOf = (buyer: BuyerFacts) => ({
   keyAccount: !!buyer.standing?.keyAccount, dTier: buyer.standing?.dTier ?? null, fills: buyer.standing?.fills ?? 0,
 });
 
+/**
+ * The A1 ranking: rule out, then order by compareFit (ranking.ts: product tier, freshness, the buyer keys, line
+ * recency, price, size), then stage, last contact and id. `rank_a1` in scripts/rebattery/match_replay/rules.py is its
+ * twin: test_match_replay runs both key orders on the same rows, so a change to compareFit fails there until the twin
+ * follows.
+ */
 export function rankA1(supply: SupplyFacts, buyers: BuyerFacts[], asOf: string, top = 30, bodyFallback = true): RankedBuyer[] {
   const ranked: RankedBuyer[] = [];
   for (const buyer of buyers) {

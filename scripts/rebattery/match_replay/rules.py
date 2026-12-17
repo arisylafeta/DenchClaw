@@ -636,6 +636,34 @@ def _last_touch(buyer: dict[str, Any], as_of: str) -> str:
     return value[:10] if value[:10] <= as_of else ""
 
 
+D_TIER_SCORE = {"D1": 4, "D2": 3, "D3": 2, "D4": 1}
+
+
+def _fit_key(r: dict[str, Any]) -> tuple:
+    """The sort key of compareFit in apps/web/lib/match/ranking.ts, in the same order, then rankA1's own tiebreaks.
+
+    The replay has no buyer lines and no standing, so freshness, line recency, key account, D tier and fills are 0 unless
+    a buyer dict carries them (``standing`` {key_account, d_tier, fills}, ``freshness``, ``line_recency``). chemDiffers
+    is False here: it needs lines, which the replay's no-lines arm leaves off.
+    """
+    return (
+        -r["product_tier"],
+        int(r["chem_differs"]),
+        -r["freshness"],
+        -int(r["key_account"]),
+        -D_TIER_SCORE.get(str(r["d_tier"] or "").upper(), 0),
+        -r["fills"],
+        -r["line_recency"],
+        -r["price_fit"],
+        -r["price_basis"],
+        -r["price_margin"],
+        r["size_gap"],
+        -STAGE_RANK.get(r["stage"] or "", 0),
+        _last_touch_key(r["last_touch"]),
+        r["company_id"],
+    )
+
+
 def rank_a1(
     listing: dict[str, Any],
     buyers: list[dict[str, Any]],
@@ -653,10 +681,17 @@ def rank_a1(
     for buyer in kept:
         tier = product_tier(listing, buyer, as_of, body_fallback=body_fallback)
         price = _price_key(listing, buyer)
+        standing = buyer.get("standing") or {}
         ranked.append({
             "company_id": buyer["id"],
             "name": buyer["name"],
             "product_tier": tier,
+            "chem_differs": False,
+            "freshness": buyer.get("freshness") or 0,
+            "key_account": bool(standing.get("key_account")),
+            "d_tier": standing.get("d_tier"),
+            "fills": standing.get("fills") or 0,
+            "line_recency": buyer.get("line_recency") or 0,
             "price_fit": price[0],
             "price_basis": price[1],
             "price_margin": price[2],
@@ -666,16 +701,7 @@ def rank_a1(
             "last_touch": _last_touch(buyer, as_of),
             "is_lead": is_lead(buyer),
         })
-    ranked.sort(key=lambda r: (
-        -r["product_tier"],
-        -r["price_fit"],
-        -r["price_basis"],
-        -r["price_margin"],
-        r["size_gap"],
-        -STAGE_RANK.get(r["stage"] or "", 0),
-        _last_touch_key(r["last_touch"]),
-        r["company_id"],
-    ))
+    ranked.sort(key=_fit_key)
     return ranked[:top]
 
 

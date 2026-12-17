@@ -50,11 +50,23 @@ export const isStatedKind = (kind: string) => kind !== "inferred";
 export const RESEARCHED_LABEL = "Researched, not stated by the buyer";
 
 /**
- * A line with no make, model, part number or chemistry names no product ("any pack"): marketplace alerts only, never a
- * person's list. The key says it: `broad:any-packs` has nothing between "any" and the format, while `broad:lfp-packs`,
+ * The one test for "generic": nothing is named that identifies a product, no make, model, part number or chemistry.
+ * Such a line or ask is a marketplace alert only, never a person's list. Both readers call this and only differ in where
+ * they read the named things from (a requirement's fields, a line's product key).
+ */
+export const namesNoProduct = (named: { make?: boolean; model?: boolean; part?: boolean; chemistry?: boolean }) =>
+  !(named.make || named.model || named.part || named.chemistry);
+
+/**
+ * A buyer line's key says what it names: a part, pack, model or cell key names a product; a broad key names a make, a
+ * cell maker or a chemistry unless it is `broad:any-<format>` ("any packs"), while `broad:lfp-packs`,
  * `broad:panasonic-any-cells` and `broad:toyota-nmc-packs` each name something.
  */
-export const isGenericLine = (line: { productKey: string }) => /^broad:any-[a-z]+$/.test(line.productKey);
+export const isGenericLine = (line: { productKey: string }) => {
+  const broad = line.productKey.startsWith("broad:");
+  const bare = /^broad:any-[a-z]+$/.test(line.productKey);
+  return namesNoProduct({ part: !broad, make: broad && !bare });
+};
 
 /** The buyer keys: key account, D tier (D1 best), fills history (paid deals with us). */
 export type BuyerStanding = { keyAccount?: boolean | null; dTier?: string | null; fills?: number | null };
@@ -64,6 +76,10 @@ export const dTierScore = (tier: string | null | undefined) => D_TIER_SCORE[Stri
 
 /** What a ranked row carries so the comparator needs nothing else. */
 export type FitKeys = BuyerStanding & {
+  /** A live ask: goes before a buyer row that ties with it on every other key. */
+  liveAsk?: boolean;
+  /** A stable id (verdict key or company id): the last tiebreak, so the order never depends on the input order. */
+  id?: string;
   /** Exactness level (EXACTNESS). */
   productTier: number;
   /** Freshness class (FRESHNESS) of the best line behind the fit. */
@@ -91,7 +107,10 @@ export function compareFit(a: FitKeys, b: FitKeys): number {
     || (b.priceFit ?? 0) - (a.priceFit ?? 0)
     || (b.priceBasis ?? 0) - (a.priceBasis ?? 0)
     || (b.priceMargin ?? 0) - (a.priceMargin ?? 0)
-    || (a.sizeGap ?? 0) - (b.sizeGap ?? 0);
+    || (a.sizeGap ?? 0) - (b.sizeGap ?? 0)
+    || Number(!!b.liveAsk) - Number(!!a.liveAsk)
+    // Last, so two rows that tie on every key always sort the same way.
+    || (a.id ?? "").localeCompare(b.id ?? "", "en");
 }
 
 /** "EUR 300 over ceiling" / "EUR 300 under ceiling": the price gap as a label, in euro. Null when either price is unknown. */

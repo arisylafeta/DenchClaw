@@ -77,16 +77,17 @@ async function loadStanding(companyIds: string[]): Promise<Map<string, { keyAcco
 }
 
 /**
- * What demand_v (migration 143, 145) says about each line: whether the buyer stated it, whether it is standing demand,
- * its short source label and the buyer's last word. The rules live in SQL, so no reader decides them again here.
+ * What demand_v (migration 143, 145) says about each line: whether the buyer stated it and whether it is standing demand.
+ * The buyer's last word is demand_last_word (145), the same function the wants sync writes last_seen from. The rules
+ * live in SQL, so no reader decides them again here.
  */
-type LineSource = { stated: boolean; standing: boolean; source: string | null; lastConfirmed: string | null };
+type LineSource = { stated: boolean; standing: boolean; lastWord: string | null };
 async function loadLineSources(lineIds: string[]): Promise<Map<string, LineSource>> {
   if (!lineIds.length) { return new Map(); }
-  const rows = await queryPg<{ id: string; stated: boolean; standing: boolean; source: string | null; last_confirmed_on: string | null }>(
-    `select id, demand_basis_is_stated(basis) as stated, standing, source, last_confirmed_on::text
-     from demand_v where id = any($1::text[])`, [lineIds]);
-  return new Map(rows.map((row) => [row.id, { stated: row.stated, standing: row.standing, source: row.source, lastConfirmed: row.last_confirmed_on }]));
+  const rows = await queryPg<{ id: string; stated: boolean; standing: boolean; last_word: string | null }>(
+    `select v.id, demand_basis_is_stated(v.basis) as stated, v.standing, demand_last_word(l)::text as last_word
+     from demand_v v join crm_bulk_listings l on l.id = v.id where v.id = any($1::text[])`, [lineIds]);
+  return new Map(rows.map((row) => [row.id, { stated: row.stated, standing: row.standing, lastWord: row.last_word }]));
 }
 
 /** The buyer pool: the buy box, or (with lines on) a current line of any kind but a decline. */
@@ -277,6 +278,12 @@ export async function supplyMatchesV2(listingId: string): Promise<MatchesResult 
     if (verdicts.get(verdictKey.demand(row.id))?.verdict === "not_a_fit") {
       continue;
     }
+    // Principle 3: only the buyer's own words are demand. A line demand_v does not know, or one the buyer did not state,
+    // is dropped here, not shown with a label. (Researched interest reaches the list below as a buyer company row.)
+    const info = lineSources.get(row.id);
+    if (!info?.stated) {
+      continue;
+    }
     const requirement = requirementFor(row, vocabulary([candidate]));
     const match = scoreCandidate(requirement, candidate);
     if (!match) {
@@ -287,22 +294,21 @@ export async function supplyMatchesV2(listingId: string): Promise<MatchesResult 
     }
     liveDemandNames.add(row.buyer.trim().toLowerCase());
     const gap = gapOf(match.checks);
-    // A standing want is fresh for 3 months after the buyer's last word; a line the buyer did not state is our research.
-    const info = lineSources.get(row.id);
-    const researched = info ? !info.stated : false;
-    const standing = info?.standing ?? false;
-    const confirmedDays = info?.lastConfirmed ? (Date.parse(`${asOf}T00:00:00Z`) - Date.parse(`${day(info.lastConfirmed)}T00:00:00Z`)) / 864e5 : Infinity;
-    const freshness = researched ? FRESHNESS.researched
-      : standing ? (confirmedDays <= STANDING_FRESH_DAYS ? FRESHNESS.standingConfirmed : FRESHNESS.standingOlder)
+    // A standing want is fresh for 3 months after the buyer's last word.
+    const standing = info.standing;
+    const confirmedDays = info.lastWord ? (Date.parse(`${asOf}T00:00:00Z`) - Date.parse(`${day(info.lastWord)}T00:00:00Z`)) / 864e5 : Infinity;
+    const freshness = standing ? (confirmedDays <= STANDING_FRESH_DAYS ? FRESHNESS.standingConfirmed : FRESHNESS.standingOlder)
       : FRESHNESS.open;
-    const keys: FitKeys = { productTier: exactnessOf(requirement, match), freshness, ...(demandStanding.get(row.company_id ?? "") ?? {}) };
+    // The ask's exactness (demand-match exactnessOf) and a buyer row's product tier (rules.ts) are one scale, EXACTNESS
+    // (part 4, model 3, make 2, chemistry 1), so the two kinds of row compare on it directly.
+    const keys: FitKeys = { id: verdictKey.demand(row.id), liveAsk: true, productTier: exactnessOf(requirement, match), freshness, ...(demandStanding.get(row.company_id ?? "") ?? {}) };
     entries.push({ keys, row: {
       key: verdictKey.demand(row.id),
       rank: 0,
       name: row.buyer,
       detail: [row.quantity, row.location, row.needed_by ? `by ${day(row.needed_by)}` : null].filter(Boolean).join(" · ") || null,
-      tags: [researched ? "researched" : standing ? "standing" : "live ask"],
-      reason: `${researched ? `${info?.source ?? "Researched"}, not stated by the buyer: wants` : "Wants"} ${row.product_family || row.wants || "this product"}`,
+      tags: [standing ? "standing" : "live ask"],
+      reason: `Wants ${row.product_family || row.wants || "this product"}`,
       checks: gap ? [gap] : [],
       price: demandPrice(row),
       offer: offers.find(row.company_id, row.person_id, row.buyer),
@@ -354,9 +360,10 @@ export async function supplyMatchesV2(listingId: string): Promise<MatchesResult 
 
   // A company with no product overlap at all is not a match; the tab shows the ones the key actually reached.
   for (const buyer of ranked.ranked.filter((row) => row.productTier > 0)) {
-    entries.push({ keys: buyer, row: buyerRow(buyer, contactOf.get(buyer.companyId) ?? null, touch.get(buyer.companyId) ?? null, offers) });
+    entries.push({ keys: { ...buyer, id: verdictKey.company(buyer.companyId) }, row: buyerRow(buyer, contactOf.get(buyer.companyId) ?? null, touch.get(buyer.companyId) ?? null, offers) });
   }
-  // Stable sort: equal keys keep the order they came in (live asks first, then buyers by their own ranking).
+  // A live ask goes before a buyer row that ties with it; after that the row's id ends every tie, so the order never
+  // depends on how the rows came in.
   const listed = entries.toSorted((a, b) => compareFit(a.keys, b.keys)).map((entry, index) => ({ ...entry.row, rank: index + 1 }));
   const researchContacts = await queryPg<{ company_id: string; person_id: string; email: string | null }>(
     `select distinct on (p.company_id) p.company_id, p.id as person_id, p.email

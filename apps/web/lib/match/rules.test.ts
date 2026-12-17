@@ -821,3 +821,29 @@ describe("cell format", () => {
     expect(ruleOut(lotOf({ cell_format: "21700" }).supplies[0], ruledCylindrical)?.code).toBe("cell_format");
   });
 });
+
+describe("one rule for generic and one stable order", () => {
+  it("compareFit ends on the id, so equal rows sort the same whichever way they arrive", async () => {
+    const { compareFit } = await import("./ranking");
+    const rows = ["demand:c", "company:a", "demand:b"].map((id) => ({ id, productTier: 3, freshness: 5 }));
+    const sorted = (list: typeof rows) => list.toSorted(compareFit).map((row) => row.id);
+    expect(sorted(rows)).toEqual(["company:a", "demand:b", "demand:c"]);
+    expect(sorted(rows.toReversed())).toEqual(sorted(rows));
+    // A live ask goes before a buyer row that ties with it, whatever the ids say.
+    const withAsk = [{ id: "company:a", productTier: 3, freshness: 5 }, { id: "demand:z", productTier: 3, freshness: 5, liveAsk: true }];
+    expect(withAsk.toSorted(compareFit).map((row) => row.id)).toEqual(["demand:z", "company:a"]);
+  });
+
+  it("a buyer line and an ask both read generic from the same namesNoProduct rule", async () => {
+    const { isGenericLine, namesNoProduct } = await import("./ranking");
+    expect(namesNoProduct({})).toBe(true);
+    expect(namesNoProduct({ chemistry: true })).toBe(false);
+    for (const [productKey, generic] of [
+      ["broad:any-packs", true], ["broad:any-batteries", true], ["broad:lfp-packs", false],
+      ["broad:panasonic-any-cells", false], ["broad:toyota-nmc-packs", false], ["broad:21700-any-cells", false],
+      ["part:SU001B5189", false], ["model:kia-niro-64kwh", false],
+    ] as const) {
+      expect(isGenericLine({ productKey }), productKey).toBe(generic);
+    }
+  });
+});

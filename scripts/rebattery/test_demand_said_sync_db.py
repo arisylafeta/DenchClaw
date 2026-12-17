@@ -118,12 +118,17 @@ def test_a_closed_line_under_a_researched_request_writes_no_want_and_a_stated_on
     assert len(lines(cur, lid)) == 1
 
 
-def test_a_legacy_estimated_spec_basis_does_not_make_a_line_researched_in_the_sync(cur):
-    # The backfill turns spec.basis "estimated" into a researched request; the sync reads only the request.
+def test_a_legacy_estimated_spec_basis_is_a_researched_request_and_the_sync_writes_no_want(cur):
+    # 143's trigger reads spec.basis "estimated" through demand_basis_for_line: the request is researched, a new open
+    # line under it is archived (reason research), and the sync writes no ask for it. The sync itself reads only the
+    # request's basis column.
     lid = demand(cur, {"basis": "estimated", "makes": ["BMW"], "model": "225xe", "kwh": 7.6}, None, status="open")
-    cur.execute("select r.basis from crm_demand_requests r join crm_bulk_listings l on l.request_id = r.id where l.id = %s", (lid,))
-    assert cur.fetchone()[0] == "stated"
-    assert [row[0] for row in lines(cur, lid)] == ["ask"]
+    cur.execute("select r.basis, l.demand_status, l.demand_status_reason from crm_demand_requests r "
+                "join crm_bulk_listings l on l.request_id = r.id where l.id = %s", (lid,))
+    assert cur.fetchone() == ("researched", "archived", "research")
+    assert lines(cur, lid) == []
+    cur.execute("select buyer_interest_sync_demand_row(%s)", (lid,))
+    assert lines(cur, lid) == []
 
 
 def test_the_buyers_last_word_and_the_needed_by_date_come_from_the_shared_helpers(cur):
@@ -132,3 +137,57 @@ def test_the_buyers_last_word_and_the_needed_by_date_come_from_the_shared_helper
     cur.execute("select last_seen, expires_on from buyer_interest where demand_id = %s", (lid,))
     last_seen, expires = cur.fetchone()
     assert (str(last_seen), str(expires)) == ("2026-12-01", "2099-01-31")  # timestamps parse, as demand_date does
+
+
+def standing(cur, observed):
+    """An open standing line for the same BMW product (intent standing, no repeat quote needed)."""
+    return demand(cur, {"makes": ["BMW"], "model": "225xe", "kwh": 7.6, "intent": "standing"}, None, status="open", observed=observed)
+
+
+def standing_rows(cur):
+    cur.execute("select demand_id, source_refs from buyer_interest where company_id = %s and kind = 'standing'", (cur.company,))
+    return cur.fetchall()
+
+
+def test_two_standing_lines_share_one_want_and_it_stays_until_the_last_one_closes(cur):
+    first = standing(cur, "2026-11-01")
+    second = standing(cur, "2026-11-20")
+    [(owner, refs)] = standing_rows(cur)
+    assert owner == first and f"crm:{second}" in refs  # the first writer owns the shared row
+
+    # The owner closes: the second line still names the product, so the want stays and now belongs to it.
+    cur.execute("update crm_bulk_listings set status = 'closed', closed_reason = 'not_a_fit' where id = %s", (first,))
+    [(owner, refs)] = standing_rows(cur)
+    assert owner == second and f"crm:{first}" not in refs and f"crm:{second}" in refs
+
+    # The heir closes too: nothing backs the want any more.
+    cur.execute("update crm_bulk_listings set status = 'closed', closed_reason = 'not_a_fit' where id = %s", (second,))
+    assert standing_rows(cur) == []
+
+
+def test_the_second_standing_line_closing_first_leaves_the_owners_want_alone(cur):
+    first = standing(cur, "2026-11-01")
+    second = standing(cur, "2026-11-20")
+    cur.execute("update crm_bulk_listings set status = 'closed', closed_reason = 'not_a_fit' where id = %s", (second,))
+    [(owner, _refs)] = standing_rows(cur)
+    assert owner == first
+
+
+def test_an_archived_owner_hands_the_want_over_and_a_researched_heir_does_not_back_it(cur):
+    first = standing(cur, "2026-11-01")
+    second = standing(cur, "2026-11-20")
+    # The second line becomes the buyer's research, not their words: it cannot back the want.
+    cur.execute("update crm_demand_requests set basis = 'researched', evidence_url = 'https://example.test/x' "
+                "where id = (select request_id from crm_bulk_listings where id = %s)", (second,))
+    cur.execute("update crm_bulk_listings set status = 'closed', closed_reason = 'duplicate' where id = %s", (first,))
+    assert standing_rows(cur) == []
+
+
+def test_the_last_word_function_is_what_the_sync_writes_as_last_seen(cur):
+    lid = demand(cur, {"makes": ["BMW"], "model": "225xe", "kwh": 7.6, "confirmed_on": "2026-12-01T09:00:00Z"}, None,
+                 status="open", observed="2026-11-01")
+    cur.execute("update crm_bulk_listings set repeat_confirmed_on = '2026-12-05' where id = %s", (lid,))
+    cur.execute("select demand_last_word(l)::text from crm_bulk_listings l where id = %s", (lid,))
+    assert cur.fetchone()[0] == "2026-12-05"
+    cur.execute("select last_seen::text from buyer_interest where demand_id = %s", (lid,))
+    assert cur.fetchone()[0] == "2026-12-05"
