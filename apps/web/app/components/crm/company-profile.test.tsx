@@ -187,6 +187,14 @@ function mockFetchForCompany() {
     .mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === "PATCH") {return Promise.resolve(new Response("{}", { status: 200 }));}
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (/\/demand$/.test(url)) {
+        const line = { id: "l1", ref: "W-0001", request_id: "r1", request_ref: "W-0001", line_no: 1, wants: "Packs, NMC / LFP, 30+ kWh", size: "small",
+          stage: "New", status: "open", standing: false, repeat: false, asked_on: "2026-12-01", quantity: null, qty_unit: null, qty_total: null,
+          remaining_qty: null, filled_qty: null, ceiling: null, owner: "Alex", basis: null, source_label: null, evidence_url: null, evidence_quote: null };
+        return Promise.resolve(new Response(JSON.stringify({
+          strip: { persona: "trader", buys: ["packs"], open_requests: 1, repeat_lines: 0, deals_paid: 0, last_contact_on: null }, lines: [line],
+        }), { status: 200 }));
+      }
       const match = url.match(/\/api\/crm\/companies\/([^/?]+)/);
       const id = match ? decodeURIComponent(match[1]) : "unknown";
       return Promise.resolve(
@@ -279,8 +287,8 @@ describe("CompanyProfile tab reset on entry change", () => {
     expect(screen.getByText("Bidding", { selector: "strong" })).toBeInTheDocument(); // the data says
     expect(screen.getByText(/Waiting on our reply since/)).toBeInTheDocument();
     expect(screen.getByText("4 in · 3 out")).toBeInTheDocument();
-    expect(screen.getByText("Packs, NMC / LFP, 30+ kWh")).toBeInTheDocument();
-    expect(screen.getByText(/200 packs a month · max GBP 45\/kWh · Spain/)).toBeInTheDocument();
+    expect(await screen.findByText("Packs, NMC / LFP, 30+ kWh")).toBeInTheDocument(); // the Demand panel, from demand_v
+    expect(screen.getByLabelText("Buyer summary")).toHaveTextContent("Trader");
     expect(screen.getByText("Dispute at loading over test data.")).toBeInTheDocument();
     expect(screen.getByText("Builds BESS from EV packs.")).toBeInTheDocument();
     expect(screen.getByText("10 MW second-life BESS in Brandenburg")).toBeInTheDocument();
@@ -336,6 +344,14 @@ describe("CompanyProfile tab reset on entry change", () => {
     fetchSpy.mockRestore();
     vi.spyOn(globalThis, "fetch").mockImplementation((input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (/\/demand$/.test(url)) {
+        const line = { id: "l1", ref: "W-0001", request_id: "r1", request_ref: "W-0001", line_no: 1, wants: "Packs, NMC / LFP, 30+ kWh", size: "small",
+          stage: "New", status: "open", standing: false, repeat: false, asked_on: "2026-12-01", quantity: null, qty_unit: null, qty_total: null,
+          remaining_qty: null, filled_qty: null, ceiling: null, owner: "Alex", basis: null, source_label: null, evidence_url: null, evidence_quote: null };
+        return Promise.resolve(new Response(JSON.stringify({
+          strip: { persona: "trader", buys: ["packs"], open_requests: 1, repeat_lines: 0, deals_paid: 0, last_contact_on: null }, lines: [line],
+        }), { status: 200 }));
+      }
       const match = url.match(/\/api\/crm\/companies\/([^/?]+)/);
       const id = match ? decodeURIComponent(match[1]) : "unknown";
       const response = buildCompanyResponse(id, `Company ${id}`, {

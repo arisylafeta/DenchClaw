@@ -50,3 +50,17 @@
 .gone td:first-child { text-decoration: line-through; }
 .newTag { margin-left: 6px; font-size: 11px; font-weight: 700; background: var(--ov-lime); color: #1c1c1a; border-radius: 999px; padding: 1px 7px; }
 .foot { margin: 0; font-size: 12.5px; color: var(--ov-sub); }
+
+/* Views: the same segmented control as before. Filters are plain selects on the search box's border. */
+.select { min-height: 36px; padding: 0 10px; border: 1px solid var(--ov-control-line); border-radius: 8px; background: var(--ov-card); font: inherit; font-size: 13px; color: var(--ov-text); box-sizing: border-box; }
+.select:focus-visible { outline: 2px solid var(--ov-focus); outline-offset: 2px; }
+/* A request with several lines: its header row, then the lines indented under it. */
+.table tbody tr.groupHead > td { background: var(--ov-row-hover); border-top: 1px solid var(--ov-hairline); }
+.table tbody tr.inGroup > td:first-child { padding-left: 24px; }
+.amber { color: var(--ov-you); font-weight: 650; }
+
+/* Source under a line: quiet text; researched is said in words, a missing source is a small outlined marker. */
+.source { display: flex; flex-wrap: wrap; gap: 2px 8px; margin-top: 3px; }
+.researched { font-weight: 650; }
+.link { color: inherit; text-decoration: underline; }
+.noSource { border: 1px solid var(--ov-control-line); border-radius: 4px; padding: 0 5px; font-size: 11px; }

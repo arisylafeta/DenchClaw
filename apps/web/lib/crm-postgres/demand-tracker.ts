@@ -70,7 +70,7 @@ export function wantStage(stage: string | null, status: string, lane: WantLane, 
   return replied ? "Answered" : "New";
 }
 
-type WantRow = {
+export type WantRow = {
   id: string; ref: string | null; lane: string | null; party: string | null; email: string | null; summary: string;
   quantity: string | null; location: string | null; source_label: string | null; source_kind: string | null;
   observed_on: string | null; status: string; stage: string | null; next_action: string | null; owner: string | null;
@@ -82,11 +82,15 @@ type WantRow = {
 // One pass over mail for every open want's address (the want's own, else its person's): the last personal email we sent
 // them and the last one they sent us. Postmark receipts are not in mail_message, so an automatic "we've got your
 // request" never counts as an answer.
-const WANTS_SQL = `
+export const WANTS_FILTER = "l.kind = 'demand' and l.status in ('open', 'qualifying') and ($1::text = 'all' or coalesce(l.lane, 'bulk') = $1)";
+
+/** The wants query over the rows `filter` keeps (a condition on `l`), with extra select terms and joins for callers that add to it. */
+export function wantsSql(filter: string, extraSelect = "", extraJoin = ""): string {
+  return `
   with open_wants as (
     select l.*, lower(coalesce(nullif(trim(l.email), ''), p.email)) as reach
     from crm_bulk_listings l left join crm_people p on p.id = l.person_id
-    where l.kind = 'demand' and l.status in ('open', 'qualifying') and ($1::text = 'all' or coalesce(l.lane, 'bulk') = $1)
+    where ${filter}
   ), sent as (
     select lower(e) as email, max(m.sent_at) as last_reply
     from mail_message m cross join lateral unnest(m.to_emails) e
@@ -105,7 +109,7 @@ const WANTS_SQL = `
     w.spec->>'max_price' as max_price, w.spec->>'price_currency' as price_currency, w.spec->>'price_unit' as price_unit,
     case when r.last_reply >= coalesce(w.observed_on, w.created_at::date) then to_char(r.last_reply, 'YYYY-MM-DD') end as last_reply,
     case when h.last_heard > r.last_reply then to_char(h.last_heard, 'YYYY-MM-DD') end as last_heard,
-    coalesce(m.live, 0)::int as live, m.best, m.covers, m.needed, run.checked_at::text as checked_at
+    coalesce(m.live, 0)::int as live, m.best, m.covers, m.needed, run.checked_at::text as checked_at${extraSelect}
   from open_wants w
   left join sent r on r.email = w.reach
   left join heard h on h.email = w.reach
@@ -114,7 +118,10 @@ const WANTS_SQL = `
       max(covers) as covers, max(needed) as needed
     from crm_demand_matches where demand_id = w.id and status <> 'gone'
   ) m on true
-  left join crm_demand_match_runs run on run.demand_id = w.id`;
+  left join crm_demand_match_runs run on run.demand_id = w.id${extraJoin}`;
+}
+
+const WANTS_SQL = wantsSql(WANTS_FILTER);
 
 export function toWant(row: WantRow): Want {
   const lane: WantLane = row.lane === "one_off" ? "one_off" : "bulk";

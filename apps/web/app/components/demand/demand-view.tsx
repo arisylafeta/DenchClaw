@@ -3,12 +3,22 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ov from "../bulk-trades/bulk-overview.module.css";
 import css from "./demand.module.css";
-import type { MatchCheck, SavedMatch, Want, WantLane } from "@/lib/crm-postgres/demand-tracker";
+import type { MatchCheck, SavedMatch, Want } from "@/lib/crm-postgres/demand-tracker";
+import { SourceNote } from "./source-note";
+import {
+  PERSONA_LABEL, SIZE_LABEL, confirmedState, filterOpen, groupByRequest, matchesQuery, outcomeLabel, quantityLabel, reasonLabel,
+  sortGroups, type DemandLine, type DemandView as View, type RequestGroup,
+} from "@/lib/demand-screen";
 
-type LaneFilter = WantLane | "all";
 type Check = { phase: "saved" | "checking" | "done"; data: MatchCheck | null; error: string | null };
 
-const LANES: [LaneFilter, string][] = [["all", "All"], ["one_off", "One-off"], ["bulk", "Bulk"]];
+const VIEWS: [View, string][] = [["open", "Open"], ["repeat", "Repeat"], ["history", "History"]];
+const EMPTY: Record<View, string> = {
+  open: "No open requests here.",
+  repeat: "No standing demand yet. A line becomes Repeat once the buyer's own words say so.",
+  history: "Nothing filled or closed yet.",
+};
+const COLUMNS: Record<View, number> = { open: 8, repeat: 8, history: 7 };
 
 /** Whole days since an ISO date, by London's calendar day. */
 export function daysSince(iso: string | null, today = new Date()): number | null {
@@ -19,7 +29,7 @@ export function daysSince(iso: string | null, today = new Date()): number | null
 }
 
 /** "3 d", "today", or "on them" for a want we have answered. */
-export function waitingLabel(want: Want, today = new Date()): { text: string; late: boolean } {
+export function waitingLabel(want: Pick<Want, "waiting_on" | "waiting_since" | "asked_on">, today = new Date()): { text: string; late: boolean } {
   if (want.waiting_on === "them") return { text: "on them", late: false };
   const days = daysSince(want.waiting_since ?? want.asked_on, today);
   if (days == null) return { text: "–", late: false };
@@ -46,7 +56,7 @@ function stageClass(stage: string): string {
   return "";
 }
 
-function matchSummary(want: Want): { dot: string; text: string } {
+function matchSummary(want: Pick<DemandLine, "matches" | "checked_at">): { dot: string; text: string } {
   const { live, covers, needed } = want.matches;
   if (!want.checked_at && live === 0) return { dot: css.dotUnknown, text: "Not checked yet" };
   if (live === 0) return { dot: css.dotNone, text: "No match yet" };
@@ -59,11 +69,22 @@ function statusLabel(m: SavedMatch): string {
   return m.status === "suggested" ? "Suggested" : m.status[0].toUpperCase() + m.status.slice(1);
 }
 
+/** A line under a request header that already shows its source need not repeat it. */
+const sameSource = (a: DemandLine, b: DemandLine) =>
+  a.source_label === b.source_label && a.evidence_url === b.evidence_url && a.basis === b.basis && a.evidence_quote === b.evidence_quote;
+
+type Loaded = Partial<Record<View, DemandLine[]>>;
+const ALL = "all";
+
 export function DemandView() {
-  const [wants, setWants] = useState<Want[]>([]);
+  const [data, setData] = useState<Loaded>({});
+  const [me, setMe] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [lane, setLane] = useState<LaneFilter>("all");
+  const [view, setView] = useState<View>("open");
+  const [owner, setOwner] = useState<string | null>(null);
+  const [persona, setPersona] = useState(ALL);
+  const [size, setSize] = useState(ALL);
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   const [checks, setChecks] = useState<Record<string, Check>>({});
@@ -72,10 +93,14 @@ export function DemandView() {
 
   const load = useCallback(async () => {
     try {
-      const res = await fetch("/api/demand?lane=all", { cache: "no-store" });
-      const body = await res.json() as { wants?: Want[]; error?: string };
-      if (!res.ok || !body.wants) throw new Error(body.error ?? "Could not load demand.");
-      setWants(body.wants);
+      const results = await Promise.all((["open", "repeat", "history"] as View[]).map(async (v) => {
+        const res = await fetch(`/api/demand?view=${v}`, { cache: "no-store" });
+        const body = await res.json() as { lines?: DemandLine[]; me?: string | null; error?: string };
+        if (!res.ok || !body.lines) throw new Error(body.error ?? "Could not load demand.");
+        return [v, body] as const;
+      }));
+      setData(Object.fromEntries(results.map(([v, body]) => [v, body.lines])));
+      setMe(results[0][1].me ?? null);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load demand.");
@@ -86,47 +111,165 @@ export function DemandView() {
 
   useEffect(() => { void load(); }, [load]);
 
-  // Opening a want shows its saved matches at once, then runs a fresh check and updates them in place.
-  const openWant = useCallback(async (want: Want) => {
-    if (open === want.id) { setOpen(null); active.current = null; return; }
-    setOpen(want.id);
-    active.current = want.id;
+  // Opening a line shows its saved matches at once. An open line then gets a fresh check that updates them in place;
+  // a closed line is not re-matched, so History only reads.
+  const openLine = useCallback(async (line: DemandLine) => {
+    if (open === line.id) { setOpen(null); active.current = null; return; }
+    setOpen(line.id);
+    active.current = line.id;
     const set = (patch: Partial<Check>) => setChecks((prev) => {
-      const base: Check = prev[want.id] ?? { phase: "saved", data: null, error: null };
-      return { ...prev, [want.id]: { ...base, ...patch } };
+      const base: Check = prev[line.id] ?? { phase: "saved", data: null, error: null };
+      return { ...prev, [line.id]: { ...base, ...patch } };
     });
-    set({ phase: "checking", error: null });
+    const fresh = line.status === "open";
+    set({ phase: fresh ? "checking" : "saved", error: null });
     try {
-      const saved = await fetch(`/api/demand/${encodeURIComponent(want.id)}/matches`, { cache: "no-store" });
+      const saved = await fetch(`/api/demand/${encodeURIComponent(line.id)}/matches`, { cache: "no-store" });
       if (saved.ok) set({ data: await saved.json() as MatchCheck });
-      const fresh = await fetch(`/api/demand/${encodeURIComponent(want.id)}/matches`, { method: "POST" });
-      const body = await fresh.json() as MatchCheck & { error?: string };
-      if (!fresh.ok) throw new Error(body.error ?? "The check failed.");
+      if (!fresh) { set({ phase: "done" }); return; }
+      const res = await fetch(`/api/demand/${encodeURIComponent(line.id)}/matches`, { method: "POST" });
+      const body = await res.json() as MatchCheck & { error?: string };
+      if (!res.ok) throw new Error(body.error ?? "The check failed.");
       set({ phase: "done", data: body });
-      if (active.current === want.id) void load();
+      if (active.current === line.id) void load();
     } catch (err) {
       set({ phase: "done", error: err instanceof Error ? err.message : "The check failed. Try again." });
     }
   }, [open, load]);
 
-  const copyForClaude = useCallback(async (want: Want) => {
-    const text = `${want.ref ?? want.id}: draft a reply to ${want.buyer ?? "this buyer"} with the best matches`;
-    try { await navigator.clipboard.writeText(text); setCopied(want.id); setTimeout(() => setCopied(null), 2000); }
+  const copyForClaude = useCallback(async (line: DemandLine) => {
+    const text = `${line.ref ?? line.id}: draft a reply to ${line.buyer ?? "this buyer"} with the best matches`;
+    try { await navigator.clipboard.writeText(text); setCopied(line.id); setTimeout(() => setCopied(null), 2000); }
     catch { window.prompt?.("Copy this into Claude", text); }
   }, []);
 
-  const counts = useMemo(() => ({
-    all: wants.length,
-    one_off: wants.filter((w) => w.lane === "one_off").length,
-    bulk: wants.filter((w) => w.lane === "bulk").length,
-    late: wants.filter((w) => waitingLabel(w).late).length,
-  }), [wants]);
+  const ownerNow = owner ?? me ?? ALL;
+  const openLines = data.open ?? [];
+  const personas = useMemo(() => [...new Set(openLines.map((l) => l.persona ?? "none"))].sort(), [openLines]);
 
-  const shown = useMemo(() => {
-    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    return wants.filter((w) => (lane === "all" || w.lane === lane) &&
-      words.every((word) => `${w.ref ?? ""} ${w.buyer ?? ""} ${w.email ?? ""} ${w.wants}`.toLowerCase().includes(word)));
-  }, [wants, lane, query]);
+  const groups = useMemo(() => {
+    const filtered = filterOpen(openLines, { owner: ownerNow, persona, size }).filter((l) => matchesQuery(l, query));
+    return sortGroups(groupByRequest(filtered));
+  }, [openLines, ownerNow, persona, size, query]);
+
+  const repeat = useMemo(() => (data.repeat ?? []).filter((l) => matchesQuery(l, query)), [data.repeat, query]);
+  const history = useMemo(() => (data.history ?? []).filter((l) => matchesQuery(l, query)), [data.history, query]);
+
+  // The strip counts what the owner, persona and size filters leave, so it agrees with the table.
+  const inScope = useMemo(() => filterOpen(openLines, { owner: ownerNow, persona, size }), [openLines, ownerNow, persona, size]);
+  const counts = {
+    open: openLines.length, repeat: data.repeat?.length ?? 0, history: data.history?.length ?? 0,
+    late: inScope.filter((l) => waitingLabel(l).late).length,
+    requests: new Set(inScope.map((l) => l.request_id ?? l.id)).size,
+    lines: inScope.length,
+  };
+  const shownCount = view === "open" ? groups.reduce((n, g) => n + g.lines.length, 0) : view === "repeat" ? repeat.length : history.length;
+  const empty = loaded && shownCount === 0;
+
+  const renderPanel = (line: DemandLine) => {
+    const check = checks[line.id];
+    return (
+      <tr className={css.open} key={`${line.id}-panel`}>
+        <td colSpan={COLUMNS[view]}>
+          <div className={css.panel}>
+            <div className={css.panelHead}>
+              <span className={css.sub}>Matches for {line.ref ?? line.id}</span>
+              {check?.phase === "checking"
+                ? (
+                  <span role="status" className={css.checking}>
+                    <svg className={css.spin} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden><path d="M21 12a9 9 0 1 1-9-9" /></svg>
+                    Checking for new matches… these may change
+                  </span>
+                )
+                : (
+                  <span role="status" className={css.sub}>
+                    {check?.error ?? (check?.data
+                      ? `${agoLabel(check.data.checked_at)}${line.status === "open" && check.phase === "done" ? ` · ${check.data.added} new, ${check.data.gone} gone` : ""}`
+                      : "")}
+                  </span>
+                )}
+            </div>
+            {line.evidence_quote && <p className={css.foot}>&ldquo;{line.evidence_quote}&rdquo;</p>}
+            {check?.data && check.data.matches.length > 0 ? (
+              <table className={`${css.inner} ${check.phase === "checking" ? css.dim : ""}`}>
+                <thead><tr><th>Item</th><th>Where</th><th>Why it fits</th><th>Covers</th><th>Price</th><th>Status</th></tr></thead>
+                <tbody>
+                  {check.data.matches.map((m) => (
+                    <tr key={m.key} className={m.status === "gone" ? css.gone : undefined}>
+                      <td>{m.label}{m.is_new && <span className={css.newTag}>New</span>}</td>
+                      <td>{m.detail ?? "–"}</td>
+                      <td>{m.fit ?? "–"}</td>
+                      <td className={css.nowrap}>{m.covers != null && m.needed ? `${Math.min(m.covers, m.needed)} of ${m.needed}` : m.covers ?? "–"}</td>
+                      <td className={css.nowrap}>{m.price ?? "Not priced"}</td>
+                      <td className={css.nowrap}>{statusLabel(m)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              check?.phase !== "checking" && !check?.error && <p className={css.foot}>{line.status === "open" ? "No match yet. Sorcerer will keep looking as new stock arrives." : "No saved matches."}</p>
+            )}
+          </div>
+        </td>
+      </tr>
+    );
+  };
+
+  const lineCells = (line: DemandLine, opts: { grouped: boolean; sameSource?: boolean }) => {
+    const isOpen = open === line.id;
+    const wait = waitingLabel(line);
+    const summary = matchSummary(line);
+    return (
+      <>
+        <td><span className={css.ref}>{line.ref ?? "–"}</span></td>
+        <td>
+          <button type="button" className={css.rowBtn} onClick={() => void openLine(line)} aria-expanded={isOpen}>
+            <span className={`${css.buyer} ${opts.grouped ? css.calm : ""} ${css.clamp2}`}>
+              {opts.grouped ? `Line ${line.line_no ?? ""}`.trim() : line.buyer ?? line.email ?? "Unknown buyer"}
+            </span>
+            <span className={`${css.sub} ${css.clamp2}`}>{[opts.grouped ? null : line.location, line.owner].filter(Boolean).join(" · ")}</span>
+          </button>
+        </td>
+        <td>
+          <span className={css.clamp2} title={line.wants}>{line.wants}</span>
+          <span className={`${css.sub} ${css.clamp2} ${css.num} ${css.qty}`} title={line.quantity ?? undefined}>
+            {[quantityLabel(line), line.ceiling ? `ceiling ${line.ceiling}` : null].filter(Boolean).join(" · ")}
+          </span>
+          {!opts.sameSource && <SourceNote line={line} />}
+        </td>
+        <td><span className={css.chip}>{SIZE_LABEL[line.size]}</span></td>
+        <td>
+          <button type="button" className={css.matchBtn} onClick={() => void openLine(line)} aria-expanded={isOpen}>
+            <span className={`${css.dot} ${summary.dot}`} aria-hidden />
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{summary.text}</span>
+            <span aria-hidden className={css.calm}>{isOpen ? "▾" : "▸"}</span>
+          </button>
+        </td>
+        <td><span className={`${css.chip} ${stageClass(line.stage)}`}>{line.stage}</span></td>
+        <td className={`${css.nowrap} ${wait.late ? css.late : css.calm}`}>{wait.text}</td>
+        <td className={css.nowrap} style={{ textAlign: "right" }}>
+          <button type="button" className={ov.btn} onClick={() => void copyForClaude(line)}
+            title="Copies a line to paste into Claude, which drafts the reply in Relay">
+            {copied === line.id ? "Copied" : "Draft in Claude"}
+          </button>
+        </td>
+      </>
+    );
+  };
+
+  const groupHead = (group: RequestGroup) => (
+    <tr key={`${group.key}-head`} className={css.groupHead}>
+      <td><span className={css.ref}>{group.ref ?? "–"}</span></td>
+      <td><span className={`${css.buyer} ${css.clamp2}`}>{group.buyer ?? "Unknown buyer"}</span><span className={css.sub}>{group.owner}</span></td>
+      <td colSpan={6}>
+        <span className={css.clamp2} title={[group.total_quantity, group.batch_rule, group.price_rule].filter(Boolean).join(" · ")}>
+          {[group.total_quantity, group.batch_rule, group.price_rule].filter(Boolean).join(" · ") || "No total stated"}
+        </span>
+        <span className={`${css.sub} ${css.qty}`}>{group.lines.length} lines</span>
+        <SourceNote line={group.lines[0]} />
+      </td>
+    </tr>
+  );
 
   return (
     <div className={ov.page}>
@@ -135,28 +278,45 @@ export function DemandView() {
           <div className={ov.titleRow}>
             <h1 className={ov.title}>Demand</h1>
           </div>
-          <p className={`${ov.sub}`} style={{ margin: 0 }}>Every buyer want, one-off and bulk, with what we matched. Replies are drafted in Relay; nothing sends from here.</p>
+          <p className={`${ov.sub}`} style={{ margin: 0 }}>Every buyer request with its product lines, and what we matched. Replies are drafted in Relay; nothing sends from here.</p>
         </div>
 
-        <div className={ov.strip}>
-          <div className={ov.stat}><strong style={{ fontSize: 22, color: counts.late ? "var(--ov-red)" : undefined }}>{counts.late}</strong><span className={ov.sub}>waiting on us, a day or more</span></div>
-          <div className={ov.stat}><strong style={{ fontSize: 22 }}>{counts.all}</strong><span className={ov.sub}>open wants</span></div>
-          <div className={ov.stat}><strong style={{ fontSize: 22 }}>{counts.one_off}</strong><span className={ov.sub}>one-off</span></div>
-          <div className={ov.stat}><strong style={{ fontSize: 22 }}>{counts.bulk}</strong><span className={ov.sub}>bulk</span></div>
-        </div>
+        {view === "open" && (
+          <div className={ov.strip}>
+            <div className={ov.stat}><strong style={{ fontSize: 22, color: counts.late ? "var(--ov-red)" : undefined }}>{counts.late}</strong><span className={ov.sub}>waiting on us, a day or more</span></div>
+            <div className={ov.stat}><strong style={{ fontSize: 22 }}>{counts.requests}</strong><span className={ov.sub}>open requests</span></div>
+            <div className={ov.stat}><strong style={{ fontSize: 22 }}>{counts.lines}</strong><span className={ov.sub}>open lines</span></div>
+          </div>
+        )}
 
         <div className={ov.tools}>
-          <div className={css.lanes} role="group" aria-label="Lane">
-            {LANES.map(([key, label]) => (
-              <button key={key} type="button" aria-pressed={lane === key} className={`${css.lane} ${lane === key ? css.laneOn : ""}`}
-                onClick={() => setLane(key)}>
-                {label} <span className={ov.muted}>{key === "all" ? counts.all : counts[key]}</span>
+          <div className={css.lanes} role="group" aria-label="View">
+            {VIEWS.map(([key, label]) => (
+              <button key={key} type="button" aria-pressed={view === key} className={`${css.lane} ${view === key ? css.laneOn : ""}`}
+                onClick={() => { setView(key); setOpen(null); }}>
+                {label} <span className={ov.muted}>{counts[key]}</span>
               </button>
             ))}
           </div>
+          {view === "open" && (
+            <>
+              <select aria-label="Owner" className={css.select} value={ownerNow} onChange={(e) => setOwner(e.target.value)}>
+                <option value={ALL}>All owners</option>
+                {["Alex", "Ari", "Sean"].map((o) => <option key={o} value={o}>{o}</option>)}
+              </select>
+              <select aria-label="Persona" className={css.select} value={persona} onChange={(e) => setPersona(e.target.value)}>
+                <option value={ALL}>All personas</option>
+                {personas.map((p) => <option key={p} value={p}>{p === "none" ? "No persona" : PERSONA_LABEL[p] ?? p}</option>)}
+              </select>
+              <select aria-label="Size" className={css.select} value={size} onChange={(e) => setSize(e.target.value)}>
+                <option value={ALL}>All sizes</option>
+                {Object.entries(SIZE_LABEL).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+              </select>
+            </>
+          )}
           <label className={ov.search} htmlFor="demand-search">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
-            <input id="demand-search" type="search" placeholder="Code, buyer or battery" value={query} onChange={(e) => setQuery(e.target.value)}
+            <input id="demand-search" type="search" placeholder={view === "history" ? "Product, buyer or code" : "Code, buyer or battery"} value={query} onChange={(e) => setQuery(e.target.value)}
               style={{ border: 0, outline: "none", font: "inherit", background: "transparent", width: "100%" }} />
           </label>
         </div>
@@ -166,108 +326,102 @@ export function DemandView() {
         <div className={ov.card}>
           <div className={css.scroll}>
             <table className={css.table}>
-              <colgroup>
-                <col style={{ width: 76 }} /><col style={{ width: "18%" }} /><col /><col style={{ width: 196 }} />
-                <col style={{ width: 76 }} /><col style={{ width: 72 }} /><col style={{ width: 140 }} />
-              </colgroup>
+              {view === "open" && (
+                <colgroup>
+                  <col style={{ width: 76 }} /><col style={{ width: "16%" }} /><col /><col style={{ width: 76 }} /><col style={{ width: 196 }} />
+                  <col style={{ width: 90 }} /><col style={{ width: 72 }} /><col style={{ width: 140 }} />
+                </colgroup>
+              )}
+              {view === "repeat" && (
+                <colgroup>
+                  <col style={{ width: 76 }} /><col style={{ width: "16%" }} /><col /><col style={{ width: 130 }} /><col style={{ width: 120 }} />
+                  <col style={{ width: 120 }} /><col style={{ width: 100 }} /><col style={{ width: 60 }} />
+                </colgroup>
+              )}
+              {view === "history" && (
+                <colgroup>
+                  <col style={{ width: 76 }} /><col style={{ width: "18%" }} /><col /><col style={{ width: 110 }} /><col style={{ width: 170 }} />
+                  <col style={{ width: 110 }} /><col style={{ width: 110 }} />
+                </colgroup>
+              )}
               <thead>
                 <tr>
-                  <th>Ref</th><th>Buyer</th><th>Wants</th>
-                  <th>Matches</th><th>Stage</th><th>Waiting</th><th><span className="sr-only">Actions</span></th>
+                  {view === "open" && <><th>Ref</th><th>Buyer</th><th>Wants</th><th>Size</th><th>Matches</th><th>Stage</th><th>Waiting</th><th><span className="sr-only">Actions</span></th></>}
+                  {view === "repeat" && <><th>Ref</th><th>Buyer</th><th>Wants</th><th>Volume</th><th>Price ceiling</th><th>Last confirmed</th><th>Last offered</th><th>Fills</th></>}
+                  {view === "history" && <><th>Ref</th><th>Buyer</th><th>Wants</th><th>Outcome</th><th>Reason</th><th>Asked</th><th>Closed</th></>}
                 </tr>
               </thead>
               <tbody>
-                {!loaded && <tr><td colSpan={7} className={ov.empty}>Loading demand…</td></tr>}
-                {loaded && shown.length === 0 && <tr><td colSpan={7} className={ov.empty}>No open wants here.</td></tr>}
-                {shown.map((want) => {
-                  const isOpen = open === want.id;
-                  const wait = waitingLabel(want);
-                  const summary = matchSummary(want);
-                  const check = checks[want.id];
+                {!loaded && <tr><td colSpan={COLUMNS[view]} className={ov.empty}>Loading demand…</td></tr>}
+                {empty && <tr><td colSpan={COLUMNS[view]} className={ov.empty}>{query.trim() ? "Nothing matches that." : EMPTY[view]}</td></tr>}
+
+                {view === "open" && groups.map((group) => {
+                  const grouped = group.lines.length > 1;
                   return (
-                    <Fragment key={want.id}>
-                      <tr className={isOpen ? css.open : undefined}>
-                        <td><span className={css.ref}>{want.ref ?? "–"}</span></td>
-                        <td>
-                          <button type="button" className={css.rowBtn} onClick={() => void openWant(want)} aria-expanded={isOpen}>
-                            <span className={`${css.buyer} ${css.clamp2}`}>{want.buyer ?? want.email ?? "Unknown buyer"}</span>
-                            <span className={`${css.sub} ${css.clamp2}`}>{[want.location, want.lane === "one_off" ? "one-off" : "bulk", want.source].filter(Boolean).join(" · ")}</span>
-                          </button>
-                        </td>
-                        <td>
-                          <span className={css.clamp2} title={want.wants}>{want.wants}</span>
-                          <span className={`${css.sub} ${css.clamp2} ${css.num} ${css.qty}`} title={want.quantity ?? undefined}>
-                            {[want.quantity ? `Qty ${want.quantity}` : "Qty not stated", want.budget ? `budget ${want.budget}` : null].filter(Boolean).join(" · ")}
-                          </span>
-                        </td>
-                        <td>
-                          <button type="button" className={css.matchBtn} onClick={() => void openWant(want)} aria-expanded={isOpen}>
-                            <span className={`${css.dot} ${summary.dot}`} aria-hidden />
-                            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{summary.text}</span>
-                            <span aria-hidden className={css.calm}>{isOpen ? "▾" : "▸"}</span>
-                          </button>
-                        </td>
-                        <td><span className={`${css.chip} ${stageClass(want.stage)}`}>{want.stage}</span></td>
-                        <td className={`${css.nowrap} ${wait.late ? css.late : css.calm}`}>{wait.text}</td>
-                        <td className={css.nowrap} style={{ textAlign: "right" }}>
-                          <button type="button" className={ov.btn} onClick={() => void copyForClaude(want)}
-                            title="Copies a line to paste into Claude, which drafts the reply in Relay">
-                            {copied === want.id ? "Copied" : "Draft in Claude"}
-                          </button>
-                        </td>
-                      </tr>
-                      {isOpen && (
-                        <tr className={css.open}>
-                          <td colSpan={7}>
-                            <div className={css.panel}>
-                              <div className={css.panelHead}>
-                                <span className={css.sub}>Matches for {want.ref ?? want.id}</span>
-                                {check?.phase === "checking"
-                                  ? (
-                                    <span role="status" className={css.checking}>
-                                      <svg className={css.spin} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden><path d="M21 12a9 9 0 1 1-9-9" /></svg>
-                                      Checking for new matches… these may change
-                                    </span>
-                                  )
-                                  : (
-                                    <span role="status" className={css.sub}>
-                                      {check?.error ?? (check?.data
-                                        ? `${agoLabel(check.data.checked_at)}${check.phase === "done" ? ` · ${check.data.added} new, ${check.data.gone} gone` : ""}`
-                                        : "")}
-                                    </span>
-                                  )}
-                              </div>
-                              {check?.data && check.data.matches.length > 0 ? (
-                                <table className={`${css.inner} ${check.phase === "checking" ? css.dim : ""}`}>
-                                  <thead><tr><th>Item</th><th>Where</th><th>Why it fits</th><th>Covers</th><th>Price</th><th>Status</th></tr></thead>
-                                  <tbody>
-                                    {check.data.matches.map((m) => (
-                                      <tr key={m.key} className={m.status === "gone" ? css.gone : undefined}>
-                                        <td>{m.label}{m.is_new && <span className={css.newTag}>New</span>}</td>
-                                        <td>{m.detail ?? "–"}</td>
-                                        <td>{m.fit ?? "–"}</td>
-                                        <td className={css.nowrap}>{m.covers != null && m.needed ? `${Math.min(m.covers, m.needed)} of ${m.needed}` : m.covers ?? "–"}</td>
-                                        <td className={css.nowrap}>{m.price ?? "Not priced"}</td>
-                                        <td className={css.nowrap}>{statusLabel(m)}</td>
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              ) : (
-                                check?.phase !== "checking" && !check?.error && <p className={css.foot}>No match yet. Sorcerer will keep looking as new stock arrives.</p>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      )}
+                    <Fragment key={group.key}>
+                      {grouped && groupHead(group)}
+                      {group.lines.map((line) => (
+                        <Fragment key={line.id}>
+                          <tr className={`${open === line.id ? css.open : ""} ${grouped ? css.inGroup : ""}`}>{lineCells(line, { grouped, sameSource: grouped && sameSource(line, group.lines[0]) })}</tr>
+                          {open === line.id && renderPanel(line)}
+                        </Fragment>
+                      ))}
                     </Fragment>
                   );
                 })}
+
+                {view === "repeat" && repeat.map((line) => {
+                  const confirmed = confirmedState(line);
+                  return (
+                    <Fragment key={line.id}>
+                      <tr className={open === line.id ? css.open : undefined}>
+                        <td><span className={css.ref}>{line.ref ?? "–"}</span></td>
+                        <td>
+                          <button type="button" className={css.rowBtn} onClick={() => void openLine(line)} aria-expanded={open === line.id}>
+                            <span className={`${css.buyer} ${css.clamp2}`}>{line.buyer ?? "Unknown buyer"}</span>
+                            <span className={`${css.sub} ${css.clamp2}`}>{[line.owner, line.persona ? PERSONA_LABEL[line.persona] ?? line.persona : null].filter(Boolean).join(" · ")}</span>
+                          </button>
+                        </td>
+                        <td>
+                          <span className={css.clamp2} title={line.wants}>{line.wants}</span>
+                          {confirmed.review && <span className={`${css.sub} ${css.qty}`} title="Asked for regularly, but no one has confirmed it as Repeat yet">To review</span>}
+                          <SourceNote line={line} />
+                        </td>
+                        <td className={css.num}>{line.volume ?? "–"}</td>
+                        <td className={css.num}>{line.ceiling ?? "–"}</td>
+                        <td className={`${css.nowrap} ${css.num} ${confirmed.stale ? css.amber : ""}`} title={confirmed.stale ? "Not confirmed for 3 months" : undefined}>{confirmed.text}</td>
+                        <td className={`${css.nowrap} ${css.num} ${css.calm}`}>{line.last_offered_on ?? "Never"}</td>
+                        <td className={css.num}>{line.deals_paid}</td>
+                      </tr>
+                      {open === line.id && renderPanel(line)}
+                    </Fragment>
+                  );
+                })}
+
+                {view === "history" && history.map((line) => (
+                  <Fragment key={line.id}>
+                    <tr className={open === line.id ? css.open : undefined}>
+                      <td><span className={css.ref}>{line.ref ?? "–"}</span></td>
+                      <td>
+                        <button type="button" className={css.rowBtn} onClick={() => void openLine(line)} aria-expanded={open === line.id}>
+                          <span className={`${css.buyer} ${css.clamp2}`}>{line.buyer ?? line.email ?? "Unknown buyer"}</span>
+                          <span className={`${css.sub} ${css.clamp2}`}>{line.owner}</span>
+                        </button>
+                      </td>
+                      <td><span className={css.clamp2} title={line.wants}>{line.wants}</span><SourceNote line={line} /></td>
+                      <td><span className={`${css.chip} ${line.status === "filled" ? css.chipWon : ""}`}>{outcomeLabel(line)}</span></td>
+                      <td className={css.calm}>{reasonLabel(line.status_reason) || "–"}</td>
+                      <td className={`${css.nowrap} ${css.num} ${css.calm}`}>{line.asked_on ?? "–"}</td>
+                      <td className={`${css.nowrap} ${css.num} ${css.calm}`}>{line.closed_on ?? "–"}</td>
+                    </tr>
+                    {open === line.id && renderPanel(line)}
+                  </Fragment>
+                ))}
               </tbody>
             </table>
           </div>
         </div>
-        <p className={css.foot}>Open a want to see its saved matches; a fresh check then runs and updates them. A bulk want that becomes a deal also shows in Bulk Trades, as the same record.</p>
+        <p className={css.foot}>Open a line to see its saved matches; an open line is then checked again and updated. A bulk request that becomes a deal also shows in Bulk Trades, as the same record.</p>
       </div>
     </div>
   );

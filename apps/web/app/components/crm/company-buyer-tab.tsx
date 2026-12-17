@@ -20,6 +20,7 @@ import { useRegistry } from "../bulk-trades/use-registry";
 import { formatDayLabel, formatRelativeDate } from "./format-relative-date";
 import { WantsTable } from "./company-wants-table";
 import { DossierPanel } from "./company-dossier-panel";
+import { CompanyDemandPanel, CompanyDemandStrip, useCompanyDemand } from "./company-demand-panel";
 
 export type BuyerData = {
   profile: BuyerProfile;
@@ -94,6 +95,7 @@ export function BuyerTab({ companyId, buyer, people, onSaved }: {
   const [draft, setDraft] = useState<Draft>(() => toDraft(profile));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const demandState = useCompanyDemand(companyId);
   const suggestion = engagement ? stageToSuggest(profile.stage, engagement.suggested_stage) : null;
 
   async function save(fields: Record<string, unknown>) {
@@ -152,6 +154,10 @@ export function BuyerTab({ companyId, buyer, people, onSaved }: {
 
   return (
     <div className="space-y-4">
+      <CompanyDemandStrip state={demandState} />
+
+      <CompanyDemandPanel state={demandState} />
+
       <section aria-label="Buyer stage" className="rounded-2xl border p-4" style={cardStyle}>
         <div className="flex flex-wrap items-center gap-3">
           <label className="flex items-center gap-2 text-[13px] font-semibold" style={{ color: "var(--color-text)" }}>
@@ -219,35 +225,6 @@ export function BuyerTab({ companyId, buyer, people, onSaved }: {
               <a href={profile.buyer_profile.evidence_url} target="_blank" rel="noreferrer" className="underline" style={{ color: "var(--color-accent)" }}>Evidence</a>
             )}
           </div>}
-      </section>
-
-      <section aria-label="Demand" className="rounded-2xl border p-4" style={cardStyle}>
-        <h3 className="mb-3 text-[14px] font-semibold" style={{ color: "var(--color-text)" }}>Demand</h3>
-        {!demand.length && <p className="text-[13px]" style={muted}>No demand yet. Add a buyer's specific ask on the Bulk Trades Demand page.</p>}
-        <ul className="space-y-2">
-          {demand.map((row) => {
-            const check = checkReason(row, today());
-            return (
-              <li key={row.id} className="rounded-xl border px-3 py-2" style={{ borderColor: "var(--color-border)", opacity: row.status === "closed" ? 0.6 : 1 }}>
-                <div className="flex flex-wrap items-center gap-2 text-[13px]">
-                  <span className="rounded-full px-2 py-0.5 text-[11px] font-medium" style={{ background: "var(--color-surface-hover)", color: "var(--color-text)" }}>
-                    {row.kind === "request" ? "Request" : BASIS_LABEL[row.basis ?? "stated"]}
-                  </span>
-                  <span className="font-medium" style={{ color: "var(--color-text)" }}>{row.wants}</span>
-                  {row.status === "closed" && <span style={muted}>closed</span>}
-                  {row.status === "qualifying" && <span style={muted}>Qualifying · {row.qualify_question ?? "Needs qualification"}</span>}
-                  {check && <span className="text-[12px]" style={{ color: "var(--color-warning, #8a5300)" }}>{CHECK_LABEL[check]}</span>}
-                </div>
-                <div className="mt-1 text-[12px]" style={muted}>
-                  {[volumeLabel(row), priceLabel(row) && `max ${priceLabel(row)}`, row.location, ...specLines(row.spec, registry).slice(0, 3),
-                    row.kind === "request" && row.needed_by ? `needed by ${formatDayLabel(row.needed_by)}` : null,
-                    row.confirmed_on ? `confirmed ${formatDayLabel(row.confirmed_on)}` : row.basis === "estimated" ? "our estimate" : null]
-                    .filter(Boolean).join(" · ")}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
       </section>
 
       <WantsTable companyId={companyId} />
