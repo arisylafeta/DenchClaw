@@ -383,7 +383,7 @@ def test_a_line_added_to_an_existing_researched_request_is_archived(cur):
     ("researched", "research", None, "example.org/a", "Researched: example.org"),
     ("researched", "research", None, None, "Researched: no source"),
     ("inferred", "manual", None, None, "Inferred"),
-    ("stated", None, None, None, "Stated"),
+    ("stated", None, None, None, "Stated, source not recorded"),
     (None, None, None, None, "Source not recorded"),
 ])
 @needs_db

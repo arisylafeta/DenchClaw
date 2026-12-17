@@ -509,7 +509,7 @@ returns text language sql immutable as $$
   select case
     when basis = 'researched' then 'Researched: ' || coalesce(domain, 'no source')
     when basis = 'inferred' then 'Inferred'
-    when basis is null and channel is null then 'Source not recorded'
+    when channel is null then case when basis = 'stated' then 'Stated, source not recorded' else 'Source not recorded' end
     else coalesce(name, 'Stated') || coalesce(': ' || coalesce(address,
            -- a free-text detail names the occasion for these channels; for the rest it is only a form or list name
            case when channel in ('call', 'meeting_notes', 'event', 'referral', 'outbound', 'manual')
