@@ -15,8 +15,9 @@ Quantity and product reading is demand_lines.py, shared with the backfill.
 import json
 import re
 
+import model_aliases as ma
 from demand_lifecycle import family_key
-from demand_lines import (REPEAT_WORDS, _strings, catalogue_pick, line_kwh, line_models, line_quantity)
+from demand_lines import (REPEAT_WORDS, _strings, catalogue_pick, line_kwh, line_models, line_quantity, pack_groups)
 
 OWNERS = ("Alex", "Ari", "Sean")
 # "any of these" is one line with a product family, not several products
@@ -52,8 +53,10 @@ def unit_word(text):
 def product_lines(row):
     """One dict of overrides per product. A single-product ask returns [{}]: the row itself is the line.
 
-    Split when the ask lists stock lines (each with its own quantity), or names two or more different catalogue
-    models. 'Any of these' keeps one line. Nothing is attributed to a line the buyer did not attribute to it: a split
+    Split when the ask lists stock lines (each with its own quantity), or names models of two or more different packs.
+    Models that carry the same physical pack (ID.3, ID.4 and Enyaq are one MEB pack, see model_aliases platforms) are
+    one product, so they stay one line, and so does 'any of these'. A line kept whole for either reason says why in
+    its context, for the hand-check list. Nothing is attributed to a line the buyer did not attribute to it: a split
     line carries no quantity unless the buyer gave one for that product.
     """
     stock = [s for s in (row.get("stock_lines") or []) if isinstance(s, dict) and s.get("label")]
@@ -74,12 +77,21 @@ def product_lines(row):
         return out
     text = " ".join(filter(None, [row.get("wants"), row.get("note")]))
     models = line_models(read_row(row))
-    if len(models) > 1 and not ANY_OF.search(text):
+    groups = pack_groups(models)
+    names = ", ".join(f"{m['make']} {m['model']}" for m in models)
+    if len(groups) > 1 and ANY_OF.search(text):
+        return [{"intake_note": f"kept as one line: the ask says any of these ({names})"}]
+    if len(models) > 1 and len(groups) == 1:
+        return [{"intake_note": f"kept as one line: {names} carry the same pack ({ma.pack_family(models[0]['make'], models[0]['slug'])})"}]
+    if len(groups) > 1:
         spec = row.get("spec") or {}
-        return [{"wants": f"{m['make']} {m['model']}", "split_model": m,
-                 "spec": {**spec, "makes": [m["make"]], "models": [m["model"]]},
-                 **({} if n == 1 else {"quantity": None}), "volume": None, "volume_unit": None}
-                for n, m in enumerate(models, start=1)]
+        out = []
+        for n, group in enumerate(groups, start=1):
+            makes = list(dict.fromkeys(m["make"] for m in group))
+            wants = " / ".join(f"{m['make']} {m['model']}" for m in group)
+            out.append({"wants": wants, "spec": {**spec, "makes": makes, "models": [m["model"] for m in group]},
+                        **({} if n == 1 else {"quantity": None}), "volume": None, "volume_unit": None})
+        return out
     return [{}]
 
 
@@ -91,7 +103,7 @@ def build_lines(row, catalogue_ids=frozenset()):
     for n, piece in enumerate(pieces, start=1):
         line = {k: row.get(k) for k in VIEW_COLUMNS}
         v2 = dict(piece.pop("v2", None) or {})
-        piece.pop("split_model", None)
+        note = piece.pop("intake_note", None)
         line.update(piece)
         if split:
             line["product_family"] = family_key(line["wants"])
@@ -102,6 +114,8 @@ def build_lines(row, catalogue_ids=frozenset()):
             line["context"] = ctx
         elif row.get("context"):
             line["context"] = row["context"]
+        if note:
+            line["context"] = {**(line.get("context") or {}), "intake_note": note}
         stored = read_row(line)
         if not v2 and not split:
             qmin, qmax, qunit, _flag, source = line_quantity(stored)
@@ -154,10 +168,13 @@ def repeat_candidate(row):
 def build_header(row, lines):
     """The request header: what the ask says about the whole request. Anything left out the database function
     fills from line 1 (buyer, channel from the source, asked on, needed by)."""
-    basis = ("researched" if row.get("source_kind") == "research"
-             else "inferred" if row.get("basis") == "estimated" else "stated")
+    # Basis is the database's (143: researched for the research channel, else stated); only a row marked estimated says
+    # something else. The two checks below read the same fact: is this the buyer's own word?
+    inferred = row.get("basis") == "estimated"
+    stated = not inferred and row.get("source_kind") != "research"
     source_id = row.get("source_id")
-    header = {"basis": basis, "source_key": f"{row['source_kind']}:{source_id}" if source_id and row.get("source_kind") else None}
+    header = {"basis": "inferred" if inferred else None,
+              "source_key": f"{row['source_kind']}:{source_id}" if source_id and row.get("source_kind") else None}
     ctx_owner = (row.get("context") or {}).get("owner")
     header["owner"] = ctx_owner if ctx_owner in OWNERS else None
     for key in ("batch_rule", "price_rule", "follows_request_id", "conditions", "channel", "total_quantity"):
@@ -166,7 +183,7 @@ def build_header(row, lines):
         volume = row.get("volume")
         header["total_quantity"] = (row.get("quantity")
                                     or (f"{volume:g} {row.get('volume_unit')}" if volume and row.get("volume_unit") else None))
-    if not header["price_rule"] and row.get("max_price") and basis == "stated":
+    if not header["price_rule"] and row.get("max_price") and stated:
         header["price_rule"] = f"max {row['price_currency']} {row['max_price']:g} per {row['price_unit']}"
     timing = row.get("timing")
     if not header["conditions"] and timing and not re.search(r"\d{4}-\d{2}-\d{2}", str(timing)):
@@ -175,8 +192,8 @@ def build_header(row, lines):
     detail = " ".join(filter(None, [row.get("source_label"), f"({row['email']})" if row.get("email") else None]))
     header["channel_detail"] = detail or None
     header["evidence_url"] = row.get("source_url")
-    header["evidence_quote"] = row.get("source_quote") or (row.get("wants") if basis == "stated" else None)
-    if basis == "inferred":
+    header["evidence_quote"] = row.get("source_quote") or (row.get("wants") if stated else None)
+    if inferred:
         header["evidence_quote"] = row.get("source_quote") or f"Estimated from: {row.get('wants')}"
     return {k: v for k, v in header.items() if v is not None}
 

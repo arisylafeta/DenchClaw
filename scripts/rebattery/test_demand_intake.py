@@ -1,8 +1,7 @@
 """Demand v2 intake (migration 147 and demand_intake.py): one request header plus one line per product.
 
 The rule tests run anywhere. The database tests run only against the disposable CRM test database
-(scripts/rebattery/crm-test-db.sh up). The function needs crm_demand_requests.basis and evidence_checked_on from
-migration 143's extension; until that is on this branch the fixture adds them inside the rolled-back transaction.
+(scripts/rebattery/crm-test-db.sh up).
 """
 import json
 import os
@@ -45,8 +44,43 @@ def test_two_models_become_two_lines_and_nothing_is_attributed_to_a_line_the_buy
     assert lines[0]["source_id"] == "email:m1" and lines[1]["source_id"] is None
 
 
+def one_line(text, **extra):
+    """The lines the ask makes, for a plain text ask with a quantity."""
+    return di.build_lines({**ASK, "wants": text, "spec": {"formats": ["Packs"]}, **extra})
+
+
 def test_any_of_these_stays_one_line():
-    assert di.product_lines({**ASK, "wants": "Any of Hyundai Kona or Nissan Leaf packs"}) == [{}]
+    for text in ("Any of Hyundai Kona or Nissan Leaf packs", "Either a Hyundai Kona or a Nissan Leaf pack",
+                 "Hyundai Kona, Nissan Leaf or similar packs", "any one of Renault Zoe, Citroen C3 packs"):
+        [line] = one_line(text)
+        assert line["wants"] == text and line["context"]["intake_note"].startswith("kept as one line: the ask says any of")
+
+
+def test_models_that_carry_one_pack_are_one_line_whatever_the_mix_of_names():
+    for text in ("VW MEB packs, 55 kWh and 62 kWh: Volkswagen ID.3 and ID.4", "VW ID.3, ID.4 and ID.5 packs",
+                 "Skoda Enyaq and Cupra Born packs", "Audi Q4 e-tron, VW ID.4 and Skoda Enyaq packs",
+                 "Hyundai Ioniq 5 and Kia EV6 packs", "Hyundai Kona and Kia Niro 64 kWh packs"):
+        [line] = one_line(text)
+        assert line["wants"] == text and "carry the same pack" in line["context"]["intake_note"], text
+        assert line["quantity"] == "10 packs"  # the one line keeps the buyer's quantity
+
+
+def test_models_of_different_packs_split_and_a_group_is_one_line_inside_a_split():
+    assert sorted(line["wants"] for line in one_line("Renault Zoe and Citroen C3 packs")) == ["Citroen C3", "Renault Zoe"]
+    lines = one_line("VW ID.3, VW ID.4 and Renault Zoe packs")
+    assert [line["wants"] for line in lines] == ["Volkswagen ID.3 / Volkswagen ID.4", "Renault Zoe"]
+    assert lines[0]["spec"]["models"] == ["ID.3", "ID.4"] and lines[1]["quantity"] is None
+    assert len(one_line("Hyundai Ioniq 5 and VW ID.4 packs")) == 2  # E-GMP and MEB are different packs
+
+
+def test_a_number_or_a_short_word_that_only_looks_like_a_model_is_not_one():
+    # "5 extra MG ZS EV ..." named MG 5, and "Kangoo ZE" named the model ZE
+    for text in ("5 extra MG ZS EV 44.5 kWh battery packs, on top of the 10 long-range MG ZS packs already ordered",
+                 "10 MG ZS EV packs and 5 spare modules"):
+        assert len(one_line(text)) == 1, text
+    assert len(one_line("Renault Kangoo ZE 24 kWh packs")) == 1
+    assert len(one_line("MG ZS EV and MG 5 packs")) == 2  # the make straight before the number: both are asked for
+    assert len(one_line("5 MG 5 packs and 5 MG 4 packs")) == 2
 
 
 def test_stock_lines_are_lines_with_the_buyers_quantity_and_price():
@@ -70,7 +104,8 @@ def test_header_carries_basis_evidence_channel_detail_and_rules():
     row = {**ASK, "max_price": 20, "price_currency": "EUR", "price_unit": "kWh", "timing": "Within 3 months",
            "needed_by": None, "context": {"owner": "Sean"}}
     h = di.build_header(row, di.build_lines(row))
-    assert h["basis"] == "stated" and h["owner"] == "Sean" and h["source_key"] == "email:email:m1"
+    assert "basis" not in h and h["owner"] == "Sean"  # stated is the database's default (143)
+    assert h["owner"] == "Sean" and h["source_key"] == "email:email:m1"
     assert h["total_quantity"] == "10 packs" and h["price_rule"] == "max EUR 20 per kWh"
     assert h["evidence_url"] == "https://mail/m1" and h["evidence_quote"] == "we need Kona and Leaf packs"
     assert h["channel_detail"] == "Gmail (buyer@intake.test)" and h["conditions"] == "When: Within 3 months"
@@ -78,7 +113,8 @@ def test_header_carries_basis_evidence_channel_detail_and_rules():
 
 
 def test_researched_and_estimated_asks_are_not_stated():
-    assert di.build_header({**ASK, "source_kind": "research"}, [])["basis"] == "researched"
+    researched = di.build_header({**ASK, "source_kind": "research", "max_price": 5, "price_currency": "EUR", "price_unit": "kWh"}, [])
+    assert "basis" not in researched and "price_rule" not in researched  # the channel makes it researched in the database
     inferred = di.build_header({**ASK, "basis": "estimated", "source_quote": None}, [])
     assert inferred["basis"] == "inferred" and inferred["evidence_quote"].startswith("Estimated from:")
     assert "price_rule" not in di.build_header({**ASK, "basis": "estimated", "max_price": 5, "price_currency": "EUR",
@@ -102,8 +138,6 @@ def cur():
     import psycopg2.extras
     conn = psycopg2.connect(DB)
     cursor = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-    cursor.execute("alter table crm_demand_requests add column if not exists basis text, "
-                   "add column if not exists evidence_checked_on date")
     yield cursor
     conn.rollback()
     conn.close()
@@ -200,7 +234,7 @@ def test_channel_must_come_from_the_fixed_list(cur):
 def test_researched_and_inferred_need_their_evidence_and_their_lines_are_archived(cur):
     import psycopg2
     cur.execute("savepoint s")
-    with pytest.raises(psycopg2.errors.RaiseException, match="evidence_url"):
+    with pytest.raises(psycopg2.errors.CheckViolation, match="evidence_url"):  # 143's trigger, not a copy of its rule
         make(cur, source_kind="research", source_url=None, source_id="research:1")
     cur.execute("rollback to savepoint s")
     _row, result = make(cur, source_kind="research", source_url="https://news/x", source_id="research:2")
@@ -208,6 +242,13 @@ def test_researched_and_inferred_need_their_evidence_and_their_lines_are_archive
     assert (first["demand_status"], first["demand_status_reason"]) == ("archived", "research")
     cur.execute("select basis from crm_demand_requests where id = %s", (result["request_id"],))
     assert cur.fetchone()["basis"] == "researched"
+    # the legacy status is left as written: 143 archives the new open line, with its one reason
+    assert first["status"] == "qualifying"
+    cur.execute("savepoint s")
+    with pytest.raises(psycopg2.errors.CheckViolation, match="evidence_quote"):
+        cur.execute("select demand_request_create(%s::jsonb, %s::jsonb)", (json.dumps({"basis": "inferred"}),
+                    json.dumps([{"buyer": "B", "wants": "x"}])))
+    cur.execute("rollback to savepoint s")
 
 
 @needs_db

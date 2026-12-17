@@ -8,11 +8,12 @@
 --   demand_request_create(header jsonb, lines jsonb) returns jsonb
 --       one request and its lines, in one call. Header keys: company_id, person_id, total_quantity, batch_rule,
 --       price_rule, needed_by, conditions, channel, channel_detail, evidence_url, evidence_quote, owner, asked_on,
---       follows_request_id, basis, evidence_checked_on, source_key. basis is stated (the buyer told us), researched
---       (we found it: evidence_url required) or inferred (we reasoned it: evidence_quote holds the reasoning); a
---       researched or inferred request without that evidence is refused, and its lines are archived (reason research).
---       It defaults to researched for the research channel, else stated. What the header leaves out comes from line 1 (buyer, channel from the source,
---       evidence, asked on, needed by, total quantity from the quantity text); owner defaults to Alex at intake.
+--       follows_request_id, basis, evidence_checked_on, source_key. Basis and its evidence rule are 143's: the
+--       default comes from demand_basis_for_channel, the insert-only trigger refuses a researched request without
+--       evidence_url or an inferred one without evidence_quote, and a new open line under a researched or inferred
+--       request is archived (reason research). This function repeats none of that; it only lets line 1 supply the
+--       evidence. What the header leaves out comes from line 1 (buyer, channel from the source, evidence, asked on,
+--       needed by, total quantity from the quantity text); owner defaults to Alex at intake.
 --       source_key makes a re-import idempotent: the same key returns the request it made, and adds nothing.
 --       Result: {request_id, request_ref, created, lines: [{id, ref, line_no}]}.
 --   demand_request_add_line(request_id, line jsonb) returns jsonb
@@ -28,7 +29,7 @@
 -- Request and line 1 share one W- code (the same ask), later lines get their own. The 143 trigger does not make a
 -- second request: it only does so for a line with no request_id.
 --
--- Needs crm_demand_requests.basis and evidence_checked_on from migration 143 (extended on feat/crm-demand-v2-data).
+-- Needs crm_demand_requests.basis and evidence_checked_on, demand_basis_for_channel and the 143 triggers.
 --
 -- Additive only. bulk_demand_view_write now builds its spec from bulk_demand_moved_spec, so the view and the new
 -- function map a row the same way; its behaviour is unchanged.
@@ -86,12 +87,12 @@ declare
   line_ref text; next_no integer; cat crm_product_catalogue;
   qmin numeric := (v2->>'qty_min')::numeric; qmax numeric := (v2->>'qty_max')::numeric;
   qunit text := nullif(v2->>'qty_unit', ''); qsource text := nullif(v2->>'qty_source', '');
-  moved jsonb; req_basis text;
+  moved jsonb;
 begin
   if nullif(btrim(coalesce(r.buyer, '')), '') is null or nullif(btrim(coalesce(r.wants, '')), '') is null then
     raise exception 'a demand line needs a buyer and a wants line';
   end if;
-  select basis into req_basis from crm_demand_requests where id = p_request_id for update;
+  perform 1 from crm_demand_requests where id = p_request_id for update;
   if not found then raise exception 'no demand request %', p_request_id; end if;
   select coalesce(max(line_no), 0) + 1 into next_no from crm_bulk_listings where request_id = p_request_id;
   line_ref := coalesce(p_ref, demand_ref_new());
@@ -109,8 +110,7 @@ begin
     match_hash, spec, context, created_at, updated_at, lane, ref, request_id, line_no, qty_min, qty_max, qty_unit,
     qty_source, catalogue_id, product_family, generation, powertrain, unit_kwh, part_lot_ok, substitutes)
   values (line_id, 'demand', r.buyer, r.company_id, r.person_id, r.contact, r.email, r.wants, r.quantity, r.location, r.note,
-    case when coalesce(req_basis, 'stated') <> 'stated' then 'closed' else coalesce(r.status, 'open') end,
-    case when coalesce(req_basis, 'stated') <> 'stated' then 'research_profile' else r.closed_reason end, r.observed_on, r.source_kind, r.source_id, r.source_thread, r.source_label,
+    coalesce(r.status, 'open'), r.closed_reason, r.observed_on, r.source_kind, r.source_id, r.source_thread, r.source_label,
     r.source_url, r.source_quote, r.match_hash, coalesce(r.spec, '{}'::jsonb) || moved, coalesce(r.context, '{}'::jsonb),
     coalesce(r.created_at, now()), coalesce(r.updated_at, now()), nullif(p_line->>'lane', ''), line_ref, p_request_id,
     next_no, qmin, qmax, qunit, qsource, cat.id, nullif(v2->>'product_family', ''),
@@ -131,7 +131,7 @@ declare
   first_line crm_bulk_demand;
   skey text := nullif(h->>'source_key', '');
   req crm_demand_requests;
-  line jsonb; ref0 text; result jsonb := '[]'::jsonb; req_basis text; req_channel text;
+  line jsonb; ref0 text; result jsonb := '[]'::jsonb; req_channel text;
 begin
   if jsonb_typeof(p_lines) is distinct from 'array' or jsonb_array_length(p_lines) = 0 then
     raise exception 'a demand request needs at least one line';
@@ -147,14 +147,6 @@ begin
   end if;
   first_line := jsonb_populate_record(null::crm_bulk_demand, p_lines->0);
   req_channel := coalesce(nullif(h->>'channel', ''), demand_channel_from_source(first_line.source_kind, first_line.source_label));
-  req_basis := coalesce(nullif(h->>'basis', ''), case when req_channel = 'research' then 'researched' else 'stated' end);
-  if req_basis not in ('stated', 'researched', 'inferred') then raise exception 'basis % is not stated, researched or inferred', req_basis; end if;
-  if req_basis = 'researched' and coalesce(nullif(h->>'evidence_url', ''), first_line.source_url) is null then
-    raise exception 'a researched request needs evidence_url';
-  end if;
-  if req_basis = 'inferred' and coalesce(nullif(h->>'evidence_quote', ''), first_line.source_quote) is null then
-    raise exception 'an inferred request needs evidence_quote (the reasoning)';
-  end if;
   ref0 := demand_ref_new();
   insert into crm_demand_requests (ref, company_id, person_id, total_quantity, batch_rule, price_rule, needed_by, conditions,
       channel, channel_detail, evidence_url, evidence_quote, owner, follows_request_id, asked_on, source_key,
@@ -169,7 +161,7 @@ begin
     coalesce(nullif(h->>'evidence_quote', ''), first_line.source_quote),
     coalesce(nullif(h->>'owner', ''), 'Alex'), nullif(h->>'follows_request_id', ''),
     coalesce((h->>'asked_on')::date, first_line.observed_on), skey,
-    req_basis, (h->>'evidence_checked_on')::date)
+    nullif(h->>'basis', ''), (h->>'evidence_checked_on')::date)
   returning * into req;
   for line in select value from jsonb_array_elements(p_lines) loop
     result := result || demand_line_insert(req.id, case when jsonb_array_length(result) = 0 then ref0 end, line);
