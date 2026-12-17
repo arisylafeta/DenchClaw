@@ -55,7 +55,7 @@ begin
   create temp table dismantler_tier_calc on commit drop as
   with facts as (
     select d.id, d.company_id,
-      (coalesce(c.relationship_stage, '') = 'Excluded' or coalesce(c.buyer_workstream_status, '') = 'Excluded') as is_excluded,
+      coalesce(c.relationship_stage, '') = 'Excluded' as is_excluded  -- buyer_workstream_status = 'Excluded' means not a buyer, so it does not exclude a supplier,
       coalesce(m.paid_deals, 0) > 0
         or exists (select 1 from crm_bulk_listings l join crm_bulk_offers o on o.bulk_listing_id = l.id
                    where l.kind = 'supply' and l.company_id = d.company_id and o.role = 'counterparty'
