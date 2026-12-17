@@ -87,7 +87,10 @@ const lastRepliedTo = (emails: string[]) => queryPg<{ address: string; at: strin
 export type RankSource = Pick<RelayItem, "id" | "status" | "tab" | "priority" | "counterpart_name" | "counterpart_email" | "company" | "contact_type"
   | "situation" | "headline" | "waiting_since" | "overdue_since" | "last_message"> & { scheduled_at?: string | null };
 
-/** The owner's emails in Review with a draft not yet sent: they join their person's row as "Draft ready". */
+/**
+ * The owner's emails in Review: they join their person's row as "Draft ready". One whose draft was skipped or retired still
+ * waits on Alex, so it counts without a draft (17 Dec 2026: 60 people left the list when old Relay drafts were retired).
+ */
 export const reviewWithDrafts = (ownerId: string) => queryPg<RankSource>(
   `select i.id, i.status, i.tab, i.priority, i.counterpart_name, i.counterpart_email, i.company, i.contact_type, i.situation, i.headline,
      i.waiting_since, i.overdue_since, i.last_message,
@@ -95,8 +98,7 @@ export const reviewWithDrafts = (ownerId: string) => queryPg<RankSource>(
      (select m.personalization->'scheduled_send'->>'at' from relay_draft d join mail_message m on m.id = d.mail_message_id
        where d.item_id = i.id and d.role = 'primary' and d.state in ('draft','gmail') and m.state = 'draft' and m.personalization ? 'scheduled_send'
          and not coalesce((m.personalization->'scheduled_send'->>'undo')::boolean, false) order by 1 limit 1) as scheduled_at
-   from relay_item i where i.owner_id = $1::uuid and i.status = 'review' and i.tab = 'action' and (i.snooze_until is null or i.snooze_until <= now())
-     and exists (select 1 from relay_draft d where d.item_id = i.id and d.state in ('draft','gmail'))`, [ownerId]);
+   from relay_item i where i.owner_id = $1::uuid and i.status = 'review' and i.tab = 'action' and (i.snooze_until is null or i.snooze_until <= now())`, [ownerId]);
 
 const LIVE = new Set(["open", "qualifying"]);
 /** pg hands timestamps back as Dates, jsonb ones as text: the ranking reads ISO text. */
