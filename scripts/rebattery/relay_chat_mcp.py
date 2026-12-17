@@ -95,6 +95,13 @@ ACT_TOOLS: list[dict[str, Any]] = [
     {"name": "relay_skip", "description": "Leaves out one email that goes with the reply (a supplier or partner email) by its draft_id. To leave the whole email, use relay_done.",
      "inputSchema": _schema({"draft_id": _S}, ["draft_id"]), "annotations": CHANGE},
     {"name": "relay_done", "description": "Marks an email done in Relay (Alex dealt with it, or it needs nothing).", "inputSchema": _schema({"item_id": _ITEM}, ["item_id"]), "annotations": CHANGE},
+    {"name": "relay_want_close", "description": "Closes a buyer want (W-7f3a) with its outcome, when Alex says so: filled (short true if the buyer "
+     "stopped before the full quantity), or not_filled with a reason: no_supply, price_gap, bought_elsewhere, lost_to_our_buyer, spec_changed, "
+     "no_reply, no_longer_needed, stopped_buying. A repeat line never closes as filled, and closes as not filled only with stopped_buying. "
+     "Run it with dry_run first and show Alex the change. Sends nothing.",
+     "inputSchema": _schema({"ref": {**_S, "description": "The want's code, like W-7f3a."}, "outcome": {**_S, "description": "filled or not_filled."},
+                             "reason": {**_S, "description": "For not_filled: one of the reasons above."}, "short": {"type": "boolean"},
+                             "dry_run": _DRY}, ["ref", "outcome"]), "annotations": CHANGE},
     {"name": "relay_snooze", "description": "Takes an email off the list until a time: until as 2026-12-10 (8:00 London) or 2026-12-10 14:00 (London).",
      "inputSchema": _schema({"item_id": _ITEM, "until": _S}, ["item_id", "until"]), "annotations": CHANGE},
     {"name": "relay_send", "description": "SENDS EMAIL as Alex. Only when he says \"send\". Sends every approved email (or the item_ids named), each reply "
@@ -136,9 +143,10 @@ TOOLS: list[dict[str, Any]] = [
      "their emails in Relay (open first) and Alex's threads with them. Read only.",
      "inputSchema": _schema({"who": _S, "about": {**_S, "description": "Words it is about: a pack, a tag, a deal."}}, ["who"]), "annotations": READ},
     {"name": "relay_wants", "description": "Open buyer wants from the CRM's Demand page, longest waiting on us first: each with its code (W-7f3a), "
-     "one-off or bulk, buyer, what they want, quantity, budget, stage, how long it has waited and the matches saved for it. Use it for "
+     "size (bulk, small or unknown), whether it is a repeat line, buyer, what they want, quantity, budget, stage, how long it has waited and the matches saved for it. Use it for "
      "'new buyer requests' in the morning list. Read only.",
-     "inputSchema": _schema({"lane": {**_S, "description": "one_off, bulk or all (default all)."},
+     "inputSchema": _schema({"lane": {**_S, "description": "one_off, bulk or all (default all). Older split; prefer size."},
+                             "size": {**_S, "description": "bulk (400 kWh or EUR 20k and up), small, unknown or all (default all)."},
                              "limit": {"type": "integer", "description": "Wants to list, default 25, at most 60."}}), "annotations": READ},
     {"name": "relay_want", "description": "One buyer want by its code (W-7f3a): what they want, quantity, budget, stage, owner, next action and "
      "every saved match (item, where, why it fits, how much it covers, price, status). Use it when Alex names a code. Read only: the "

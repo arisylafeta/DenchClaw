@@ -3,7 +3,7 @@
 
 --resync re-derives every current search's Wants and merges duplicate lines (once-off, archives first).
 Run without --apply to preview in a rolled-back transaction. --announce reports new requests only.
-A sourcing request becomes a Bulk Trades request when bulk_request_gate passes it (at least 300 kWh or a EUR 20k
+A sourcing request becomes a Bulk Trades request when bulk_request_gate passes it (at least 400 kWh or a EUR 20k
 budget, a purchase, a real buyer); it is flagged for review (context.review), with its size, the reasons and the buyer's
 mail history in a Story row, a driver and a first next action. A real buyer's request that is only too small becomes a
 one-off want (lane one_off, migration 142): open, Alex's, next action "Reply with matches", shown on the Demand page and

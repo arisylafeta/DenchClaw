@@ -8,6 +8,7 @@ import { CHAT_HOLD_SECONDS, MAX_CHAT_SEND, approvalProblems, parseLondonTime, re
 import { readTokenFor } from "./relay-read";
 import { draftFlags } from "./relay-chat-core";
 import { chatDeskWrite } from "./relay-desk";
+import { closeWant } from "./relay-wants";
 import { attachFile } from "./relay-files";
 import { attachStockList, changeSender, detachFile, settleStuckSend, suggestStockFilters } from "./relay";
 import { SENDERS, type SenderKey } from "./relay-senders";
@@ -325,6 +326,7 @@ export async function chatAct(tool: string, raw: unknown): Promise<unknown> {
     }
     case "relay_skip": return skip(owner, need("draft_id"));
     case "relay_done": return done(owner, need("item_id"));
+    case "relay_want_close": return closeWant(need("ref"), need("outcome"), str("reason"), args.short === true, dryRun);
     case "relay_snooze": return snooze(owner, need("item_id"), need("until"));
     case "relay_from": {
       // "send this one from supply@": the draft (draft_id, or the email's reply) moves to that sender.
