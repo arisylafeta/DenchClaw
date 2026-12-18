@@ -19,12 +19,12 @@ const ID3_CARD: PennyCard = {
 };
 
 describe("priceFor", () => {
-  it("adds 12% to a supplier's price in pounds and rounds to £10", () => {
+  it("adds 20% to a supplier's price in pounds and rounds to £10", () => {
     const p = priceFor(fit(), OPTS);
-    expect(p).toMatchObject({ key: "stock:sto_1", value: 5040, basis: "collected", needsDeliveryQuote: false, by: "relay", floor: 4500 });
+    expect(p).toMatchObject({ key: "stock:sto_1", value: 5400, basis: "collected", needsDeliveryQuote: false, by: "relay", floor: 4500 });
     expect(p.working).toEqual([
       "The supplier wants £4,500.",
-      "Plus margin £540 (12% of cost, at least £300): £5,040 to the nearest £10.",
+      "Plus margin £900 (20% of cost, at least £300): £5,400 to the nearest £10.",
       "No Penny price yet.",
     ]);
     expect(p.warnings).toEqual([]);
@@ -32,13 +32,13 @@ describe("priceFor", () => {
 
   it("takes the £300 minimum on small costs", () => {
     expect(priceFor(fit({ cost: { amount: 1000, currency: "GBP" } }), OPTS).value).toBe(1300);
-    expect(MARGIN).toEqual({ share: 0.12, minimumGbp: 300, roundToGbp: 10 });
+    expect(MARGIN).toEqual({ share: 0.2, minimumGbp: 300, roundToGbp: 10 });
   });
 
   it("converts a euro cost and shows the rate", () => {
     const p = priceFor(fit({ cost: { amount: 4000, currency: "EUR" } }), OPTS);
-    // €4,000 × 0.83595 = £3,343.80; + 12% (£401) = £3,745 → £3,750.
-    expect(p.value).toBe(3750);
+    // €4,000 × 0.83595 = £3,343.80; + 20% (£669) = £4,013 → £4,010.
+    expect(p.value).toBe(4010);
     expect(p.floor).toBe(3344);
     expect(p.working[0]).toBe("The supplier wants €4,000.");
     expect(p.working[1]).toBe("At €1 = £0.83595 (ECB reference, 12 Nov 2026): £3,343.80.");
@@ -85,7 +85,7 @@ describe("priceFor", () => {
     const p = priceFor(fit(), { ...OPTS, penny: { ...ID3_CARD, confidence: "Medium" } });
     expect(p.pennyRange).toEqual({ low: 1530, high: 2000 });
     expect(p.working.at(-1)).toBe("Penny: £1,530 quick, £1,600 expected, £2,000 patient (VW ID.3 / Cupra Born / Skoda Enyaq 58 kWh MEB pack, medium confidence, 25 Oct 2026).");
-    expect(p.warnings).toEqual(["£5,040 is above Penny's patient price (£2,000)."]);
+    expect(p.warnings).toEqual(["£5,400 is above Penny's patient price (£2,000)."]);
     expect(priceFor(fit({ cost: { amount: 1000, currency: "GBP" } }), { ...OPTS, penny: { ...ID3_CARD, confidence: "High" } }).warnings).toEqual(["£1,300 is below Penny's quick price (£1,530)."]);
   });
 

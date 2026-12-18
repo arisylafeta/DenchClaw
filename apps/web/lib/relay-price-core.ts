@@ -13,8 +13,8 @@ import type { Money, PriceFill, StockFit } from "./relay-price-types";
  * rates yet, so every price is for collection and a delivered ask is flagged for a transport quote.
  */
 
-/** Alex's margin on supplier stock: 12% of cost with a £300 minimum, the same for returning buyers, rounded to £10. */
-export const MARGIN = { share: 0.12, minimumGbp: 300, roundToGbp: 10 } as const;
+/** Alex's margin on supplier stock: 20% of cost with a £300 minimum (he aims for 20-30%; 18 Dec 2026), the same for returning buyers, rounded to £10. */
+export const MARGIN = { share: 0.2, minimumGbp: 300, roundToGbp: 10 } as const;
 /** An exchange rate older than this is still used, with a warning. */
 export const FX_STALE_DAYS = 14;
 /** How many fits Relay offers for one email. */

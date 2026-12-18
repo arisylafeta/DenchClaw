@@ -154,7 +154,7 @@ export async function chatInbox(ownerId: string, limit = 15) {
   // chat ("ok", "thanks") is marked closer: nothing to answer.
   const whatsappOnly = wa.filter((c) => !onCards.has(c.thread_id)).map((c) => ({
     name: c.name, company: c.company, email: c.email, phone: c.phone, waited_days: daysBetween(c.waiting_since, now),
-    waiting_since: c.waiting_since, closer: isCloser(c.messages.at(-1)?.text ?? ""), messages: c.messages,
+    waiting_since: c.waiting_since, closer: !c.messages.at(-1)?.file && isCloser(c.messages.at(-1)?.text ?? ""), messages: c.messages,
   }));
   // Emails that aged out while the sender was still waiting on an answer (the scan's done_reason "dropped"), newest
   // first, leaving out anyone already on the list above.
